@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ultron – gym and personal assistant for Android</title>
+<meta name="description" content="Ultron is a voice assistant and home-gym tracker for Android. Download the APK.">
+<style>
+:root{
+  --bg:#0f1112;--s1:#161819;--s2:#1d2022;--line:rgba(232,236,236,.09);
+  --tx:#e8ecec;--tx2:#9aa3a5;--tx3:#687073;--ac:#3fc8b4;--on:#06201c;--tick:rgba(232,236,236,.14);
+}
+@media (prefers-color-scheme:light){
+  :root{--bg:#f6f7f7;--s1:#fff;--s2:#eceeee;--line:rgba(15,17,18,.1);
+  --tx:#151819;--tx2:#4d5658;--tx3:#6f787a;--ac:#0f7c6d;--on:#fff;--tick:rgba(15,17,18,.14)}
+}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--tx);font:400 16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:960px;margin:0 auto;padding:24px 20px 48px}
+.top{display:flex;align-items:center;justify-content:space-between;height:48px;margin-bottom:32px}
+.brand{font-weight:500;font-size:18px}
+.top span{color:var(--tx3);font-size:14px}
+.hero{display:grid;gap:32px;align-items:center;margin-bottom:56px}
+@media (min-width:760px){.hero{grid-template-columns:1.1fr .9fr}}
+h1{font-weight:500;font-size:clamp(32px,6vw,48px);line-height:1.1;letter-spacing:-.02em;margin-bottom:16px}
+.lead{color:var(--tx2);font-size:18px;max-width:440px;margin-bottom:24px}
+.btns{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px}
+.btn{display:inline-flex;align-items:center;height:48px;padding:0 24px;border-radius:12px;font-weight:500;font-size:16px;text-decoration:none}
+.p{background:var(--ac);color:var(--on)}
+.s{border:1px solid var(--line);color:var(--tx)}
+.meta{color:var(--tx3);font-size:14px}
+.dial{background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:24px;display:grid;place-items:center;aspect-ratio:1;max-width:360px;width:100%;justify-self:center;position:relative}
+.dial svg{width:100%;height:100%}
+.dial .c{position:absolute;text-align:center}
+.dial b{display:block;font-weight:500;font-size:48px;line-height:1;font-variant-numeric:tabular-nums}
+.dial i{font-style:normal;color:var(--tx2);font-size:14px}
+h2{font-weight:500;font-size:24px;margin-bottom:16px}
+section{margin-bottom:48px}
+.rows{display:grid;gap:8px}
+.row{background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:16px;display:grid;gap:4px}
+@media (min-width:760px){.row{grid-template-columns:200px 1fr;align-items:baseline}}
+.row b{font-weight:500}
+.row span{color:var(--tx2)}
+ol{list-style:none;padding:0;display:grid;gap:8px;counter-reset:n}
+li{background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:16px 16px 16px 56px;position:relative;color:var(--tx2)}
+li:before{counter-increment:n;content:counter(n);position:absolute;left:16px;top:16px;width:24px;height:24px;border-radius:12px;background:var(--s2);color:var(--tx);font-size:14px;display:grid;place-items:center;font-variant-numeric:tabular-nums}
+li b{color:var(--tx);font-weight:500}
+footer{color:var(--tx3);font-size:14px;border-top:1px solid var(--line);padding-top:24px}
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><div class="brand">Ultron</div><span>Version 0.1</span></div>
+
+  <div class="hero">
+    <div>
+      <h1>Your gym assistant that talks back</h1>
+      <p class="lead">Ultron tracks your home workouts, times your rest, plays your own songs and answers by voice. Made for Vandan, for Android.</p>
+      <div class="btns">
+        <a class="btn p" id="dl" href="#">Download APK</a>
+        <a class="btn s" id="rel" href="#">All versions</a>
+      </div>
+      <p class="meta">app-release.apk · Android phones</p>
+    </div>
+    <div class="dial" aria-hidden="true">
+      <svg viewBox="0 0 200 200" id="d"></svg>
+      <div class="c"><b>38</b><i>seconds of rest</i></div>
+    </div>
+  </div>
+
+  <section>
+    <h2>What it does</h2>
+    <div class="rows">
+      <div class="row"><b>Train</b><span>Push, pull and legs days with set logging and a 60 second rest timer</span></div>
+      <div class="row"><b>Ultron</b><span>Talk or type, and it replies out loud, powered by your own Groq key</span></div>
+      <div class="row"><b>Music</b><span>Plays songs from your phone and starts them when a workout begins</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Install on your phone</h2>
+    <ol>
+      <li><b>Download the APK</b> with the button above. If Chrome warns about the file type, choose Download anyway</li>
+      <li><b>Open the file</b> from your downloads and allow installs from this browser when asked</li>
+      <li><b>Open Ultron</b>, go to Setup and paste your Groq API key</li>
+    </ol>
+  </section>
+
+  <footer>Ultron by Suthar Vandan</footer>
+</main>
+<script>
+(function(){
+  var o=location.hostname.split('.')[0],r=location.pathname.split('/')[1];
+  if(/github\.io$/.test(location.hostname)&&r){var b='https://github.com/'+o+'/'+r+'/releases';document.getElementById('dl').href=b+'/latest/download/app-release.apk';document.getElementById('rel').href=b;}
+  var s=document.getElementById('d'),h='';
+  for(var i=0;i<60;i++){
+    var a=-Math.PI/2+i*Math.PI/30,c=Math.cos(a),n=Math.sin(a),on=i<38;
+    h+='<line x1="'+(100+c*80).toFixed(2)+'" y1="'+(100+n*80).toFixed(2)+'" x2="'+(100+c*96).toFixed(2)+'" y2="'+(100+n*96).toFixed(2)+'" stroke="'+(on?'var(--ac)':'var(--tick)')+'" stroke-width="'+(on?3.2:2.4)+'" stroke-linecap="round"/>';
+  }
+  s.innerHTML=h;
+})();
+</script>
+</body>
+</html>
