@@ -53,8 +53,8 @@ jobs:
           }
           GRADLE
       - run: flutter pub get
-      - name: Build APK (arm64)
-        run: flutter build apk --release --target-platform android-arm64
+      - name: Build APK (32 and 64 bit)
+        run: flutter build apk --release --no-shrink --target-platform android-arm,android-arm64
       - uses: actions/upload-artifact@v4
         with:
           name: ultron-apk
