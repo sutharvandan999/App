@@ -29,8 +29,10 @@ BoxDecoration card([Color c = s1]) =>
     BoxDecoration(color: c, borderRadius: BorderRadius.circular(12), border: Border.all(color: hair));
 
 class Core extends ChangeNotifier {
-  final player = AudioPlayer();
-  final tts = FlutterTts();
+  late final player = AudioPlayer();
+  late final tts = FlutterTts();
+  bool hooked = false;
+  String lang = 'en-IN';
   List<String> songs = [];
   int idx = -1;
   bool playing = false;
@@ -41,9 +43,10 @@ class Core extends ChangeNotifier {
     prefs = await SharedPreferences.getInstance();
     key = prefs.getString('groq') ?? '';
     songs = prefs.getStringList('songs') ?? [];
-    player.onPlayerComplete.listen((_) => next());
-    await tts.setSpeechRate(.5);
+    lang = prefs.getString('lang') ?? 'en-IN';
   }
+
+  String get langName => lang == 'hi-IN' ? 'Hindi' : lang == 'gu-IN' ? 'Gujarati' : 'English';
 
   String get title => idx < 0 ? 'Nothing playing' : songs[idx].split('/').last.replaceAll(RegExp(r'\.\w+$'), '');
 
@@ -59,8 +62,16 @@ class Core extends ChangeNotifier {
   Future<void> play(int i) async {
     if (songs.isEmpty) return;
     idx = i % songs.length;
-    await player.play(DeviceFileSource(songs[idx]));
-    playing = true;
+    try {
+      if (!hooked) {
+        hooked = true;
+        player.onPlayerComplete.listen((_) => next());
+      }
+      await player.play(DeviceFileSource(songs[idx]));
+      playing = true;
+    } catch (_) {
+      playing = false;
+    }
     notifyListeners();
   }
 
@@ -72,7 +83,13 @@ class Core extends ChangeNotifier {
   }
 
   Future<void> next() => play(idx + 1);
-  Future<void> say(String s) => tts.speak(s);
+  Future<void> say(String s) async {
+    try {
+      await tts.setLanguage(lang);
+      await tts.setSpeechRate(.5);
+      await tts.speak(s);
+    } catch (_) {}
+  }
 
   Future<String> ask(List<Map<String, String>> h) async {
     if (key.isEmpty) return 'Add your Groq key in Setup first.';
@@ -82,7 +99,7 @@ class Core extends ChangeNotifier {
           body: jsonEncode({
             'model': 'llama-3.3-70b-versatile',
             'messages': [
-              {'role': 'system', 'content': 'You are Ultron, the personal and home-gym assistant of Suthar Vandan. Call him Vandan. Answer briefly, in the language he writes in, as plain spoken sentences without markdown.'},
+              {'role': 'system', 'content': 'You are Ultron, the personal and home-gym assistant of Suthar Vandan. Call him Vandan. Answer briefly, in $langName, as plain spoken sentences without markdown.'},
               ...h
             ]
           }));
@@ -95,21 +112,57 @@ class Core extends ChangeNotifier {
 
 final core = Core();
 
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  await core.init();
-  runApp(MaterialApp(
-    title: 'Ultron',
-    debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: bg,
-      colorScheme: const ColorScheme.dark(primary: accent, onPrimary: onAccent, surface: s1),
-      navigationBarTheme: const NavigationBarThemeData(backgroundColor: s1, indicatorColor: s2),
-    ),
-    home: const Shell(),
-  ));
+String today() => DateTime.now().toIso8601String().substring(0, 10);
+
+int streak() {
+  final days = (core.prefs.getStringList('days') ?? []).toSet();
+  var d = DateTime.now();
+  var n = 0;
+  if (!days.contains(today())) d = d.subtract(const Duration(days: 1));
+  while (days.contains(d.toIso8601String().substring(0, 10))) {
+    n++;
+    d = d.subtract(const Duration(days: 1));
+  }
+  return n;
+}
+
+void main() {
+  runZonedGuarded(() async {
+    WidgetsFlutterBinding.ensureInitialized();
+    String? err;
+    try {
+      await core.init();
+    } catch (e) {
+      err = '$e';
+    }
+    runApp(MaterialApp(
+      title: 'Ultron',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: bg,
+        colorScheme: const ColorScheme.dark(primary: accent, onPrimary: onAccent, surface: s1),
+        navigationBarTheme: const NavigationBarThemeData(backgroundColor: s1, indicatorColor: s2),
+      ),
+      home: err == null ? const Shell() : ErrorPage(err),
+    ));
+  }, (e, s) {});
+}
+
+class ErrorPage extends StatelessWidget {
+  final String e;
+  const ErrorPage(this.e, {super.key});
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: SafeArea(
+          child: ListView(padding: const EdgeInsets.all(20), children: [
+            t('Ultron could not start', size: 24, w: FontWeight.w500),
+            const SizedBox(height: 12),
+            SelectableText(e, style: const TextStyle(color: tx2)),
+          ]),
+        ),
+      );
 }
 
 class Shell extends StatefulWidget {
@@ -148,6 +201,24 @@ class _TrainState extends State<Train> {
   int rest = 0;
   Timer? timer;
 
+  @override
+  void initState() {
+    super.initState();
+    final j = core.prefs.getString('done');
+    if (j != null) {
+      final m = jsonDecode(j);
+      if (m['date'] == today()) done.addAll(Map<String, int>.from(m['done']));
+    }
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  void brief() => core.say('Good day, $owner. Today is $day day with ${plan[day]!.length} exercises. Your streak is ${streak()} days.');
+
   void startRest() {
     timer?.cancel();
     setState(() => rest = 60);
@@ -175,7 +246,7 @@ class _TrainState extends State<Train> {
     return ListView(padding: const EdgeInsets.fromLTRB(20, 24, 20, 24), children: [
       t('$day day', size: 28, w: FontWeight.w500),
       const SizedBox(height: 4),
-      t('Rest timer runs 60 seconds after each set', c: tx2),
+      t('Streak ${streak()} days · rest timer runs 60 seconds', c: tx2),
       const SizedBox(height: 16),
       Row(children: [
         for (final d in plan.keys)
@@ -198,6 +269,8 @@ class _TrainState extends State<Train> {
       ),
       const SizedBox(height: 12),
       FilledButton(onPressed: start, child: const Text('Start workout with music')),
+      const SizedBox(height: 8),
+      OutlinedButton(onPressed: brief, child: const Text('Brief me')),
       const SizedBox(height: 24),
       for (var n = 0; n < list.length; n++) ...[
         Container(
@@ -214,6 +287,9 @@ class _TrainState extends State<Train> {
               onPressed: () {
                 final k = '$day$n';
                 setState(() => done[k] = math.min((list[n][1] as int), (done[k] ?? 0) + 1));
+                core.prefs.setString('done', jsonEncode({'date': today(), 'done': done}));
+                final ds = core.prefs.getStringList('days') ?? [];
+                if (!ds.contains(today())) core.prefs.setStringList('days', [...ds, today()]);
                 startRest();
               },
               child: Text('${done['$day$n'] ?? 0} / ${list[n][1]}'),
@@ -298,7 +374,7 @@ class _TalkState extends State<Talk> {
     }
     if (!await stt.initialize()) return;
     setState(() => listening = true);
-    stt.listen(onResult: (r) {
+    stt.listen(localeId: core.lang.replaceAll('-', '_'), onResult: (r) {
       if (r.finalResult) {
         setState(() => listening = false);
         send(r.recognizedWords);
@@ -400,6 +476,25 @@ class _SetupState extends State<Setup> {
         const SizedBox(height: 4),
         t('The key is stored only on this phone', c: tx2),
         const SizedBox(height: 16),
+        DropdownButtonFormField<String>(
+          value: core.lang,
+          decoration: InputDecoration(
+            labelText: 'Voice language',
+            filled: true,
+            fillColor: s1,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: hair)),
+          ),
+          items: const [
+            DropdownMenuItem(value: 'en-IN', child: Text('English')),
+            DropdownMenuItem(value: 'hi-IN', child: Text('Hindi')),
+            DropdownMenuItem(value: 'gu-IN', child: Text('Gujarati')),
+          ],
+          onChanged: (v) {
+            core.lang = v ?? 'en-IN';
+            core.prefs.setString('lang', core.lang);
+          },
+        ),
+        const SizedBox(height: 12),
         TextField(
           controller: ctl,
           obscureText: true,
