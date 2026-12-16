@@ -1,7 +1,7 @@
 name: ultron
 description: Ultron, a home-gym and personal voice assistant
 publish_to: none
-version: 0.2.0+2
+version: 0.3.0+3
 environment:
   sdk: ">=3.3.0 <4.0.0"
 dependencies:
@@ -13,5 +13,6 @@ dependencies:
   flutter_tts: ^4.0.2
   file_picker: ^8.0.0
   audioplayers: ^6.0.0
+  image_picker: ^1.0.0
 flutter:
   uses-material-design: true

@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' show FontFeature;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
@@ -28,11 +30,43 @@ Widget t(String s, {double size = 14, Color c = tx, FontWeight w = FontWeight.w4
 BoxDecoration card([Color c = s1]) =>
     BoxDecoration(color: c, borderRadius: BorderRadius.circular(12), border: Border.all(color: hair));
 
+InputDecoration deco(String l) => InputDecoration(
+    labelText: l,
+    filled: true,
+    fillColor: s1,
+    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: hair)));
+
+Uint8List wav(Uint8List pcm) {
+  final h = ByteData(44);
+  void tag(int o, String x) {
+    for (var i = 0; i < 4; i++) {
+      h.setUint8(o + i, x.codeUnitAt(i));
+    }
+  }
+  tag(0, 'RIFF');
+  h.setUint32(4, 36 + pcm.length, Endian.little);
+  tag(8, 'WAVE');
+  tag(12, 'fmt ');
+  h.setUint32(16, 16, Endian.little);
+  h.setUint16(20, 1, Endian.little);
+  h.setUint16(22, 1, Endian.little);
+  h.setUint32(24, 24000, Endian.little);
+  h.setUint32(28, 48000, Endian.little);
+  h.setUint16(32, 2, Endian.little);
+  h.setUint16(34, 16, Endian.little);
+  tag(36, 'data');
+  h.setUint32(40, pcm.length, Endian.little);
+  return (BytesBuilder()..add(h.buffer.asUint8List())..add(pcm)).toBytes();
+}
+
+const gbase = 'https://generativelanguage.googleapis.com/v1beta/models/';
+
 class Core extends ChangeNotifier {
   late final player = AudioPlayer();
   late final tts = FlutterTts();
-  bool hooked = false;
-  String lang = 'en-IN';
+  late final voice = AudioPlayer();
+  bool hooked = false, natural = true;
+  String lang = 'en-IN', gem = '', provider = 'groq', voiceError = '';
   List<String> songs = [];
   int idx = -1;
   bool playing = false;
@@ -44,9 +78,63 @@ class Core extends ChangeNotifier {
     key = prefs.getString('groq') ?? '';
     songs = prefs.getStringList('songs') ?? [];
     lang = prefs.getString('lang') ?? 'en-IN';
+    gem = prefs.getString('gem') ?? '';
+    provider = prefs.getString('provider') ?? 'groq';
+    natural = prefs.getBool('natural') ?? true;
   }
 
   String get langName => lang == 'hi-IN' ? 'Hindi' : lang == 'gu-IN' ? 'Gujarati' : 'English';
+
+  String get sys =>
+      'You are Ultron, the personal and home-gym assistant of Suthar Vandan. Call him Vandan. Answer briefly in $langName, in plain spoken sentences without markdown. Begin every reply with exactly one mood tag in square brackets, one of [cheerful], [calm], [firm], [excited], [warm], chosen to fit what you say.';
+
+  List<String> get notes => prefs.getStringList('notes') ?? [];
+  void addNote(String n) {
+    prefs.setStringList('notes', [n, ...notes]);
+    notifyListeners();
+  }
+
+  void delNote(int i) {
+    prefs.setStringList('notes', [...notes]..removeAt(i));
+    notifyListeners();
+  }
+
+  List<String> get weights => prefs.getStringList('weights') ?? [];
+  void addWeight(String w) {
+    prefs.setStringList('weights', [...weights, '${today()}|$w']);
+    notifyListeners();
+  }
+
+  Future<String> askGemini(List<Map<String, String>> h) async {
+    if (gem.isEmpty) return '[calm] Add your Google AI Studio key in Setup first.';
+    try {
+      final r = await http.post(Uri.parse('${gbase}gemini-flash-latest:generateContent'),
+          headers: {'x-goog-api-key': gem, 'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'systemInstruction': {'parts': [{'text': sys}]},
+            'contents': [for (final m in h) {'role': m['role'] == 'user' ? 'user' : 'model', 'parts': [{'text': m['content']}]}]
+          }));
+      return jsonDecode(utf8.decode(r.bodyBytes))['candidates'][0]['content']['parts'][0]['text'];
+    } catch (_) {
+      return '[calm] I could not reach Gemini. Check the key and the connection.';
+    }
+  }
+
+  Future<String> look(Uint8List b) async {
+    try {
+      final r = await http.post(Uri.parse('${gbase}gemini-flash-latest:generateContent'),
+          headers: {'x-goog-api-key': gem, 'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'contents': [{'parts': [
+              {'inlineData': {'mimeType': 'image/jpeg', 'data': base64Encode(b)}},
+              {'text': 'Identify the food in this photo. Estimate calories, protein, carbs and fat for the portion shown. Reply in short plain lines, then one line saying it is an estimate.'}
+            ]}]
+          }));
+      return jsonDecode(utf8.decode(r.bodyBytes))['candidates'][0]['content']['parts'][0]['text'];
+    } catch (_) {
+      return 'Could not analyse the photo. Check the key and the connection.';
+    }
+  }
 
   String get title => idx < 0 ? 'Nothing playing' : songs[idx].split('/').last.replaceAll(RegExp(r'\.\w+$'), '');
 
@@ -83,7 +171,28 @@ class Core extends ChangeNotifier {
   }
 
   Future<void> next() => play(idx + 1);
-  Future<void> say(String s) async {
+  Future<void> say(String s, [String mood = 'warm']) async {
+    if (natural && gem.isNotEmpty) {
+      int code = 0;
+      try {
+        final r = await http.post(Uri.parse('${gbase}gemini-3.1-flash-tts-preview:generateContent'),
+            headers: {'x-goog-api-key': gem, 'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'contents': [{'parts': [{'text': 'Say in a $mood, natural, human tone: $s'}]}],
+              'generationConfig': {
+                'responseModalities': ['AUDIO'],
+                'speechConfig': {'voiceConfig': {'prebuiltVoiceConfig': {'voiceName': 'Kore'}}}
+              }
+            }));
+        code = r.statusCode;
+        final d = jsonDecode(r.body)['candidates'][0]['content']['parts'][0]['inlineData']['data'];
+        await voice.play(BytesSource(wav(base64Decode(d))));
+        voiceError = '';
+        return;
+      } catch (_) {
+        voiceError = 'Natural voice failed (code $code), using the phone voice.';
+      }
+    }
     try {
       await tts.setLanguage(lang);
       await tts.setSpeechRate(.5);
@@ -92,14 +201,15 @@ class Core extends ChangeNotifier {
   }
 
   Future<String> ask(List<Map<String, String>> h) async {
-    if (key.isEmpty) return 'Add your Groq key in Setup first.';
+    if (provider == 'gemini') return askGemini(h);
+    if (key.isEmpty) return 'Add your Groq key in Setup first (gear on the Ultron tab).';
     try {
       final r = await http.post(Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
           headers: {'Authorization': 'Bearer $key', 'Content-Type': 'application/json'},
           body: jsonEncode({
             'model': 'llama-3.3-70b-versatile',
             'messages': [
-              {'role': 'system', 'content': 'You are Ultron, the personal and home-gym assistant of Suthar Vandan. Call him Vandan. Answer briefly, in $langName, as plain spoken sentences without markdown.'},
+              {'role': 'system', 'content': sys},
               ...h
             ]
           }));
@@ -175,15 +285,16 @@ class _ShellState extends State<Shell> {
   int i = 0;
   @override
   Widget build(BuildContext context) => Scaffold(
-        body: SafeArea(child: IndexedStack(index: i, children: const [Train(), Talk(), Music(), Setup()])),
+        body: SafeArea(child: IndexedStack(index: i, children: const [Train(), Talk(), Food(), Music(), Tools()])),
         bottomNavigationBar: NavigationBar(
           selectedIndex: i,
           onDestinationSelected: (v) => setState(() => i = v),
           destinations: const [
             NavigationDestination(icon: Icon(Icons.fitness_center, size: 20), label: 'Train'),
             NavigationDestination(icon: Icon(Icons.graphic_eq, size: 20), label: 'Ultron'),
+            NavigationDestination(icon: Icon(Icons.restaurant_outlined, size: 20), label: 'Food'),
             NavigationDestination(icon: Icon(Icons.library_music_outlined, size: 20), label: 'Music'),
-            NavigationDestination(icon: Icon(Icons.tune, size: 20), label: 'Setup'),
+            NavigationDestination(icon: Icon(Icons.handyman_outlined, size: 20), label: 'Tools'),
           ],
         ),
       );
@@ -217,7 +328,7 @@ class _TrainState extends State<Train> {
     super.dispose();
   }
 
-  void brief() => core.say('Good day, $owner. Today is $day day with ${plan[day]!.length} exercises. Your streak is ${streak()} days.');
+  void brief() => core.say('Good day, $owner. Today is $day day with ${plan[day]!.length} exercises. Your streak is ${streak()} days.', 'warm and upbeat');
 
   void startRest() {
     timer?.cancel();
@@ -229,7 +340,7 @@ class _TrainState extends State<Train> {
       }
       if (rest <= 1) {
         x.cancel();
-        core.say('Rest is over, $owner. Next set.');
+        core.say('Rest is over, $owner. Next set.', 'firm and energetic');
       }
       setState(() => rest = math.max(0, rest - 1));
     });
@@ -237,7 +348,7 @@ class _TrainState extends State<Train> {
 
   Future<void> start() async {
     if (!core.playing) await core.toggle();
-    core.say('Ready, $owner. $day day. Let us begin.');
+    core.say('Ready, $owner. $day day. Let us begin.', 'energetic');
   }
 
   @override
@@ -253,6 +364,18 @@ class _TrainState extends State<Train> {
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: ChoiceChip(label: Text(d), selected: day == d, onSelected: (_) => setState(() => day = d)),
+          ),
+      ]),
+      const SizedBox(height: 16),
+      Row(children: [
+        for (final e in [['Streak', '${streak()}d'], ['Sets today', '${done.values.fold(0, (a, b) => a + b)}'], ['Exercises', '${list.length}']])
+          Expanded(
+            child: Container(
+              margin: EdgeInsets.only(right: e[0] == 'Exercises' ? 0 : 8),
+              padding: const EdgeInsets.all(12),
+              decoration: card(),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [t(e[1], size: 20, w: FontWeight.w500), t(e[0], size: 12, c: tx2)]),
+            ),
           ),
       ]),
       const SizedBox(height: 16),
@@ -350,6 +473,9 @@ class _TalkState extends State<Talk> {
     if (l.contains('next song')) {
       await core.next();
       reply = 'Next song.';
+    } else if (l.startsWith('note ')) {
+      core.addNote(text.substring(5));
+      reply = 'Note saved.';
     } else if (l.contains('pause') || l.contains('stop music')) {
       if (core.playing) await core.toggle();
       reply = 'Music paused.';
@@ -359,11 +485,17 @@ class _TalkState extends State<Talk> {
     } else {
       reply = await core.ask(msgs.length > 10 ? msgs.sublist(msgs.length - 10) : msgs);
     }
+    var mood = 'warm';
+    final mt = RegExp(r'^\[(\w+)\]\s*').firstMatch(reply);
+    if (mt != null) {
+      mood = mt.group(1)!;
+      reply = reply.substring(mt.end);
+    }
     setState(() {
       msgs.add({'role': 'assistant', 'content': reply});
       busy = false;
     });
-    core.say(reply);
+    core.say(reply, mood);
   }
 
   Future<void> mic() async {
@@ -386,7 +518,13 @@ class _TalkState extends State<Talk> {
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
         child: Column(children: [
-          Align(alignment: Alignment.centerLeft, child: t('Ultron', size: 28, w: FontWeight.w500)),
+          Row(children: [
+            Expanded(child: t('Ultron', size: 28, w: FontWeight.w500)),
+            IconButton(
+              icon: const Icon(Icons.settings_outlined),
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Scaffold(appBar: AppBar(title: const Text('Setup'), backgroundColor: bg), body: const Setup()))),
+            ),
+          ]),
           const SizedBox(height: 4),
           Align(alignment: Alignment.centerLeft, child: t('Ask anything, $owner', c: tx2)),
           const SizedBox(height: 16),
@@ -470,6 +608,7 @@ class Setup extends StatefulWidget {
 
 class _SetupState extends State<Setup> {
   final ctl = TextEditingController(text: core.key);
+  final gctl = TextEditingController(text: core.gem);
   @override
   Widget build(BuildContext context) => ListView(padding: const EdgeInsets.fromLTRB(20, 24, 20, 24), children: [
         t('Setup', size: 28, w: FontWeight.w500),
@@ -495,6 +634,28 @@ class _SetupState extends State<Setup> {
           },
         ),
         const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          value: core.provider,
+          decoration: deco('Chat brain'),
+          items: const [DropdownMenuItem(value: 'groq', child: Text('Groq')), DropdownMenuItem(value: 'gemini', child: Text('Google Gemini'))],
+          onChanged: (v) {
+            core.provider = v ?? 'groq';
+            core.prefs.setString('provider', core.provider);
+          },
+        ),
+        const SizedBox(height: 12),
+        TextField(controller: gctl, obscureText: true, decoration: deco('Google AI Studio key')),
+        const SizedBox(height: 12),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Natural voice (needs Google key)'),
+          value: core.natural,
+          onChanged: (v) => setState(() {
+            core.natural = v;
+            core.prefs.setBool('natural', v);
+          }),
+        ),
+        if (core.voiceError.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 12), child: t(core.voiceError, c: tx2)),
         TextField(
           controller: ctl,
           obscureText: true,
@@ -509,10 +670,148 @@ class _SetupState extends State<Setup> {
         FilledButton(
           onPressed: () async {
             core.key = ctl.text.trim();
+            core.gem = gctl.text.trim();
+            await core.prefs.setString('gem', core.gem);
             await core.prefs.setString('groq', core.key);
             if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Saved')));
           },
           child: const Text('Save'),
         ),
       ]);
+}
+
+class Food extends StatefulWidget {
+  const Food({super.key});
+  @override
+  State<Food> createState() => _FoodState();
+}
+
+class _FoodState extends State<Food> {
+  String out = '';
+  bool busy = false;
+  Uint8List? img;
+
+  Future<void> pick(ImageSource src) async {
+    if (core.gem.isEmpty) {
+      setState(() => out = 'Add your Google AI Studio key first (gear on the Ultron tab).');
+      return;
+    }
+    final x = await ImagePicker().pickImage(source: src, maxWidth: 1024, imageQuality: 70);
+    if (x == null) return;
+    final b = await x.readAsBytes();
+    setState(() {
+      img = b;
+      busy = true;
+      out = '';
+    });
+    final r = await core.look(b);
+    setState(() {
+      out = r;
+      busy = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.fromLTRB(20, 24, 20, 24), children: [
+        t('Food', size: 28, w: FontWeight.w500),
+        const SizedBox(height: 4),
+        t('Photo of a meal in, calories and protein out', c: tx2),
+        const SizedBox(height: 16),
+        if (img != null) ...[
+          ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.memory(img!, height: 220, width: double.infinity, fit: BoxFit.cover)),
+          const SizedBox(height: 12),
+        ],
+        Row(children: [
+          Expanded(child: FilledButton(onPressed: () => pick(ImageSource.camera), child: const Text('Camera'))),
+          const SizedBox(width: 8),
+          Expanded(child: OutlinedButton(onPressed: () => pick(ImageSource.gallery), child: const Text('Gallery'))),
+        ]),
+        const SizedBox(height: 12),
+        if (busy) t('Looking at your meal', c: tx3),
+        if (out.isNotEmpty) ...[
+          Container(width: double.infinity, padding: const EdgeInsets.all(16), decoration: card(), child: t(out)),
+          const SizedBox(height: 8),
+          OutlinedButton(onPressed: () => core.say(out, 'calm and clear'), child: const Text('Read it to me')),
+        ],
+      ]);
+}
+
+class Tools extends StatefulWidget {
+  const Tools({super.key});
+  @override
+  State<Tools> createState() => _ToolsState();
+}
+
+class _ToolsState extends State<Tools> {
+  final note = TextEditingController(), kg = TextEditingController(), w = TextEditingController(), reps = TextEditingController();
+  String rm = '';
+
+  Widget box(String title, List<Widget> c) => Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(16),
+        decoration: card(),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [t(title, size: 16, w: FontWeight.w500), const SizedBox(height: 12), ...c]),
+      );
+
+  void calc() {
+    final a = double.tryParse(w.text), b = int.tryParse(reps.text);
+    if (a == null || b == null || b < 1) return;
+    final x = a * (1 + b / 30);
+    setState(() => rm = 'Estimated 1RM ${x.toStringAsFixed(1)} kg · 80% ${(x * .8).toStringAsFixed(1)} · 70% ${(x * .7).toStringAsFixed(1)}');
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: core,
+        builder: (_, __) {
+          final ws = core.weights;
+          final first = ws.isEmpty ? 0.0 : double.tryParse(ws.first.split('|')[1]) ?? 0;
+          final last = ws.isEmpty ? 0.0 : double.tryParse(ws.last.split('|')[1]) ?? 0;
+          const num = TextInputType.numberWithOptions(decimal: true);
+          return ListView(padding: const EdgeInsets.fromLTRB(20, 24, 20, 24), children: [
+            t('Tools', size: 28, w: FontWeight.w500),
+            const SizedBox(height: 16),
+            box('Notes', [
+              Row(children: [
+                Expanded(child: TextField(controller: note, decoration: deco('New note'))),
+                IconButton(
+                  icon: const Icon(Icons.add),
+                  onPressed: () {
+                    if (note.text.trim().isEmpty) return;
+                    core.addNote(note.text.trim());
+                    note.clear();
+                  },
+                ),
+              ]),
+              for (var i = 0; i < core.notes.length; i++)
+                ListTile(dense: true, contentPadding: EdgeInsets.zero, title: t(core.notes[i]), trailing: IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => core.delNote(i))),
+            ]),
+            box('Body weight', [
+              Row(children: [
+                Expanded(child: TextField(controller: kg, keyboardType: num, decoration: deco('Today in kg'))),
+                IconButton(
+                  icon: const Icon(Icons.add),
+                  onPressed: () {
+                    if (double.tryParse(kg.text) == null) return;
+                    core.addWeight(kg.text.trim());
+                    kg.clear();
+                  },
+                ),
+              ]),
+              if (ws.length > 1) Padding(padding: const EdgeInsets.only(top: 8), child: t('Change since first entry: ${(last - first).toStringAsFixed(1)} kg', c: tx2)),
+              for (final e in ws.reversed.take(5)) Padding(padding: const EdgeInsets.only(top: 4), child: t('${e.split('|')[0]}   ${e.split('|')[1]} kg', c: tx2)),
+            ]),
+            box('One-rep max', [
+              Row(children: [
+                Expanded(child: TextField(controller: w, keyboardType: num, decoration: deco('Weight kg'))),
+                const SizedBox(width: 8),
+                Expanded(child: TextField(controller: reps, keyboardType: TextInputType.number, decoration: deco('Reps'))),
+              ]),
+              const SizedBox(height: 8),
+              FilledButton(onPressed: calc, child: const Text('Calculate')),
+              if (rm.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: t(rm, c: tx2)),
+            ]),
+          ]);
+        },
+      );
 }
