@@ -3,20 +3,24 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show FontFeature;
+import 'package:android_intent_plus/android_intent.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:battery_plus/battery_plus.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_contacts/flutter_contacts.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 const owner = 'Vandan';
-const bg = Color(0xFF0F1112), s1 = Color(0xFF161819), s2 = Color(0xFF1D2022);
+const bg = Color(0xFF05090B), s1 = Color(0xFF0A1316), s2 = Color(0xFF10201F);
 const tx = Color(0xFFE8ECEC), tx2 = Color(0xFF9AA3A5), tx3 = Color(0xFF687073);
 const accent = Color(0xFF3FC8B4), onAccent = Color(0xFF06201C);
-const hair = Color(0x14FFFFFF);
+const hair = Color(0x333FC8B4);
 
 const plan = {
   'Push': [['Push-ups', 4, '15'], ['Dumbbell press', 4, '10'], ['Shoulder press', 3, '10'], ['Triceps dips', 3, '12']],
@@ -25,10 +29,10 @@ const plan = {
 };
 
 Widget t(String s, {double size = 14, Color c = tx, FontWeight w = FontWeight.w400}) => Text(s,
-    style: TextStyle(fontSize: size, color: c, fontWeight: w, fontFeatures: const [FontFeature.tabularFigures()]));
+    style: TextStyle(fontSize: size, color: c, fontWeight: size >= 24 ? FontWeight.w300 : w, letterSpacing: size >= 24 ? 2 : 0, fontFeatures: const [FontFeature.tabularFigures()]));
 
 BoxDecoration card([Color c = s1]) =>
-    BoxDecoration(color: c, borderRadius: BorderRadius.circular(12), border: Border.all(color: hair));
+    BoxDecoration(color: c, borderRadius: BorderRadius.circular(6), border: Border.all(color: hair));
 
 InputDecoration deco(String l) => InputDecoration(
     labelText: l,
@@ -92,7 +96,97 @@ class Core extends ChangeNotifier {
 
   String get sys {
     final n = DateTime.now();
-    return 'You are Ultron, a Jarvis-style personal and home-gym assistant for Suthar Vandan; call him Vandan. Time now ${n.hour}:${n.minute.toString().padLeft(2, '0')}, date ${today()}. His workout streak is ${streak()} days. Speak like a calm, witty, capable assistant: one or two short sentences under 180 characters, plain spoken $langName, no markdown. Never reuse wording from your earlier replies; vary how you open and phrase things. Begin every reply with exactly one mood tag in square brackets, one of [cheerful], [calm], [firm], [excited], [warm].';
+    return 'You are Ultron, a Jarvis-style personal assistant that runs on the phone of Suthar Vandan; call him Vandan. Time now ${n.hour}:${n.minute.toString().padLeft(2, '0')}, date ${today()}. His workout streak is ${streak()} days. Speak like a calm, witty, capable assistant: one or two short sentences under 180 characters, plain spoken $langName, no markdown. Never reuse wording from your earlier replies; vary how you open and phrase things. Begin every reply with exactly one mood tag in square brackets, one of [cheerful], [calm], [firm], [excited], [warm]. You control the phone. When he asks for a phone action, write your short spoken line, then on a new line exactly ACTION: followed by one line of valid JSON, using one of: {"do":"call","name":""} {"do":"sms","name":"","text":""} {"do":"alarm","hour":0,"min":0,"label":""} (24-hour clock, also use this for reminders) {"do":"timer","seconds":0} {"do":"open","app":"whatsapp|youtube|instagram|spotify|maps|gmail|chrome|camera|settings|wifi|bluetooth"} {"do":"search","q":""} {"do":"youtube","q":""} {"do":"navigate","q":""} {"do":"weather","city":""} {"do":"battery"} {"do":"time"} {"do":"music","cmd":"play|pause|next"} {"do":"note","text":""} {"do":"remember","text":""}. Use remember when he tells you a lasting fact about himself. For weather without a city, use his home city from the facts, or ask. Facts about him: ${facts.join('; ')}.';
+  }
+
+  List<String> get facts => prefs.getStringList('facts') ?? [];
+  void addFact(String f) {
+    prefs.setStringList('facts', [...facts, f]);
+    notifyListeners();
+  }
+
+  void delFact(int i) {
+    prefs.setStringList('facts', [...facts]..removeAt(i));
+    notifyListeners();
+  }
+
+  Future<bool> open(String u) async {
+    try {
+      return await launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> intent(String a, [Map<String, dynamic>? args]) => AndroidIntent(action: a, arguments: args).launch();
+
+  Future<String?> phoneOf(String name) async {
+    if (!await FlutterContacts.requestPermission(readonly: true)) return null;
+    final all = await FlutterContacts.getContacts(withProperties: true);
+    final n = name.toLowerCase();
+    for (final c in all) {
+      if (c.displayName.toLowerCase().contains(n) && c.phones.isNotEmpty) return c.phones.first.number;
+    }
+    return null;
+  }
+
+  Future<String> weather(String place) async {
+    try {
+      final g = jsonDecode((await http.get(Uri.parse('https://geocoding-api.open-meteo.com/v1/search?name=${Uri.encodeComponent(place)}&count=1'))).body)['results'][0];
+      final w = jsonDecode((await http.get(Uri.parse('https://api.open-meteo.com/v1/forecast?latitude=${g['latitude']}&longitude=${g['longitude']}&current=temperature_2m,weather_code,wind_speed_10m'))).body)['current'];
+      final k = w['weather_code'] as int;
+      final sky = k == 0 ? 'clear' : k < 4 ? 'partly cloudy' : k < 50 ? 'foggy' : k < 70 ? 'rainy' : k < 80 ? 'snowy' : k < 95 ? 'showery' : 'stormy';
+      return '${g['name']}: ${w['temperature_2m']} degrees, $sky, wind ${w['wind_speed_10m']} kilometres an hour.';
+    } catch (_) {
+      return 'I could not get the weather for $place.';
+    }
+  }
+
+  Future<String?> act(Map a) async {
+    final d = '${a['do']}';
+    if (d == 'call' || d == 'sms') {
+      final n = await phoneOf('${a['name']}');
+      if (n == null) return 'I could not find ${a['name']} in your contacts, or contacts access is off.';
+      await open(d == 'call' ? 'tel:$n' : 'sms:$n?body=${Uri.encodeComponent('${a['text'] ?? ''}')}');
+    } else if (d == 'alarm') {
+      await intent('android.intent.action.SET_ALARM', {'android.intent.extra.alarm.HOUR': a['hour'], 'android.intent.extra.alarm.MINUTES': a['min'], 'android.intent.extra.alarm.MESSAGE': '${a['label'] ?? 'Ultron'}', 'android.intent.extra.alarm.SKIP_UI': true});
+    } else if (d == 'timer') {
+      await intent('android.intent.action.SET_TIMER', {'android.intent.extra.alarm.LENGTH': a['seconds'], 'android.intent.extra.alarm.SKIP_UI': true});
+    } else if (d == 'open') {
+      const apps = {'whatsapp': 'whatsapp://send', 'youtube': 'vnd.youtube://', 'instagram': 'instagram://app', 'spotify': 'spotify:', 'maps': 'geo:0,0?q=', 'gmail': 'mailto:', 'chrome': 'https://www.google.com'};
+      const sys = {'camera': 'android.media.action.IMAGE_CAPTURE', 'settings': 'android.settings.SETTINGS', 'wifi': 'android.settings.WIFI_SETTINGS', 'bluetooth': 'android.settings.BLUETOOTH_SETTINGS'};
+      final k = '${a['app']}'.toLowerCase();
+      if (sys.containsKey(k)) {
+        await intent(sys[k]!);
+      } else if (!(apps.containsKey(k) && await open(apps[k]!))) {
+        return 'I could not open $k.';
+      }
+    } else if (d == 'search') {
+      await open('https://www.google.com/search?q=${Uri.encodeComponent('${a['q']}')}');
+    } else if (d == 'youtube') {
+      await open('https://www.youtube.com/results?search_query=${Uri.encodeComponent('${a['q']}')}');
+    } else if (d == 'navigate') {
+      if (!await open('google.navigation:q=${Uri.encodeComponent('${a['q']}')}')) await open('geo:0,0?q=${Uri.encodeComponent('${a['q']}')}');
+    } else if (d == 'weather') {
+      return weather('${a['city']}');
+    } else if (d == 'battery') {
+      return 'Battery is at ${await Battery().batteryLevel} percent.';
+    } else if (d == 'time') {
+      final n = DateTime.now();
+      return 'It is ${n.hour}:${n.minute.toString().padLeft(2, '0')}.';
+    } else if (d == 'music') {
+      final c = '${a['cmd']}';
+      if (c == 'next') {
+        await next();
+      } else if ((c == 'play') != playing) {
+        await toggle();
+      }
+    } else if (d == 'note') {
+      addNote('${a['text']}');
+    } else if (d == 'remember') {
+      addFact('${a['text']}');
+    }
+    return null;
   }
 
   List<String> get notes => prefs.getStringList('notes') ?? [];
@@ -367,6 +461,17 @@ class Core extends ChangeNotifier {
         mood = mt.group(1)!;
         reply = reply.substring(mt.end);
       }
+      final am = RegExp(r'ACTION:\s*(\{.*\})', dotAll: true).firstMatch(reply);
+      if (am != null) {
+        reply = reply.substring(0, am.start).trim();
+        try {
+          final res = await act(jsonDecode(am.group(1)!));
+          if (res != null) reply = res;
+        } catch (_) {
+          reply = 'That did not work. Check the permission and try again.';
+        }
+      }
+      if (reply.isEmpty) reply = choose(['Done.', 'On it.', 'Right away.']);
     }
     msgs.add({'role': 'assistant', 'content': reply});
     state = 'speaking';
@@ -465,7 +570,11 @@ class _ShellState extends State<Shell> {
   int i = 0;
   @override
   Widget build(BuildContext context) => Scaffold(
-        body: SafeArea(child: IndexedStack(index: i, children: const [Train(), Talk(), Food(), Music(), Tools()])),
+        body: Stack(children: [
+          const Positioned.fill(child: CustomPaint(painter: Space())),
+          SafeArea(child: IndexedStack(index: i, children: const [Train(), Talk(), Food(), Music(), Tools()])),
+          const Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: Hud()))),
+        ]),
         bottomNavigationBar: NavigationBar(
           selectedIndex: i,
           onDestinationSelected: (v) => setState(() => i = v),
@@ -672,7 +781,7 @@ class _TalkState extends State<Talk> with SingleTickerProviderStateMixin {
               const SizedBox(height: 8),
               GestureDetector(
                 onTap: core.manual,
-                child: AnimatedBuilder(animation: ac, builder: (_, __) => CustomPaint(size: const Size(220, 220), painter: Orb(ac.value, core.state, core.handsFree))),
+                child: AnimatedBuilder(animation: ac, builder: (_, __) => CustomPaint(size: const Size(250, 250), painter: Orb(ac.value, core.state, core.handsFree))),
               ),
               const SizedBox(height: 12),
               t(status(), size: 16, c: tx2),
@@ -715,6 +824,40 @@ class _TalkState extends State<Talk> with SingleTickerProviderStateMixin {
       );
 }
 
+class Space extends CustomPainter {
+  const Space();
+  @override
+  void paint(Canvas c, Size s) {
+    final r = math.Random(7);
+    for (var i = 0; i < 80; i++) {
+      c.drawCircle(Offset(r.nextDouble() * s.width, r.nextDouble() * s.height), r.nextDouble() * 1.2 + .3, Paint()..color = Color.fromRGBO(160, 230, 220, .1 + r.nextDouble() * .35));
+    }
+  }
+
+  @override
+  bool shouldRepaint(Space o) => false;
+}
+
+class Hud extends CustomPainter {
+  const Hud();
+  @override
+  void paint(Canvas c, Size s) {
+    final p = Paint()
+      ..color = const Color(0x663FC8B4)
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    const m = 10.0, l = 22.0;
+    for (final k in [[0, 0, 1, 1], [1, 0, -1, 1], [0, 1, 1, -1], [1, 1, -1, -1]]) {
+      final x = k[0] * s.width + k[2] * m, y = k[1] * s.height + k[3] * m;
+      c.drawLine(Offset(x, y), Offset(x + k[2] * l, y), p);
+      c.drawLine(Offset(x, y), Offset(x, y + k[3] * l), p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(Hud o) => false;
+}
+
 class Orb extends CustomPainter {
   final double t;
   final String st;
@@ -726,20 +869,30 @@ class Orb extends CustomPainter {
     final r = s.shortestSide / 2;
     final sp = st == 'thinking' ? 6 : st == 'speaking' ? 3 : st == 'listening' ? 2 : 1;
     final active = st != 'idle';
-    final on = active || hf ? accent : const Color(0x33FFFFFF);
-    for (var i = 0; i < 60; i++) {
-      final a = -math.pi / 2 + i * math.pi / 30 + t * 2 * math.pi * sp / 6;
-      final pulse = active ? (math.sin(t * 2 * math.pi * 12 + i * .6) + 1) / 2 : 0.0;
-      final len = 10 + pulse * (st == 'speaking' ? 16 : 8);
-      final d = Offset(math.cos(a), math.sin(a));
-      c.drawLine(m + d * (r - len - 4), m + d * (r - 4), Paint()..color = on..strokeWidth = 3..strokeCap = StrokeCap.round);
+    final col = active || hf ? accent : const Color(0x663FC8B4);
+    final ring = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..color = col;
+    c.drawCircle(m, r - 2, ring);
+    c.drawCircle(m, r * .62, ring);
+    final arc = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round
+      ..color = col;
+    for (var k = 0; k < 3; k++) {
+      c.drawArc(Rect.fromCircle(center: m, radius: r * .86), t * 2 * math.pi * sp + k * 2.09, 1.1, false, arc);
     }
-    for (var i = 0; i < 36; i++) {
-      final a = -math.pi / 2 + i * math.pi / 18 - t * 2 * math.pi * sp / 6;
+    for (var i = 0; i < 48; i++) {
+      final a = i * math.pi / 24 - t * 2 * math.pi * sp;
+      final pulse = active ? (math.sin(t * 2 * math.pi * 12 + i * .7) + 1) / 2 : 0.0;
       final d = Offset(math.cos(a), math.sin(a));
-      c.drawLine(m + d * (r * .5), m + d * (r * .58), Paint()..color = (active ? accent : const Color(0x22FFFFFF))..strokeWidth = 2..strokeCap = StrokeCap.round);
+      c.drawLine(m + d * (r * .66), m + d * (r * (.72 + pulse * (st == 'speaking' ? .1 : .04))), Paint()..color = col..strokeWidth = 2..strokeCap = StrokeCap.round);
     }
-    c.drawCircle(m, r * .1, Paint()..color = on);
+    final pulse = active ? (math.sin(t * 2 * math.pi * 6) + 1) / 2 : .3;
+    c.drawCircle(m, r * .3, Paint()..color = accent.withAlpha((40 + pulse * 90).toInt())..maskFilter = const MaskFilter.blur(BlurStyle.normal, 18));
+    c.drawCircle(m, r * .17, Paint()..color = col);
   }
 
   @override
@@ -870,6 +1023,33 @@ class _SetupState extends State<Setup> {
           ),
         ),
         const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: card(),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            t('Phone access', size: 16, w: FontWeight.w500),
+            const SizedBox(height: 4),
+            t('Ultron asks only for what it needs. Allow them here first.', c: tx2),
+            const SizedBox(height: 12),
+            Wrap(spacing: 8, children: [
+              OutlinedButton(
+                onPressed: () async {
+                  final ok = await core.stt.initialize();
+                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ok ? 'Microphone allowed' : 'Microphone blocked. Allow it in phone settings.')));
+                },
+                child: const Text('Microphone'),
+              ),
+              OutlinedButton(
+                onPressed: () async {
+                  final ok = await FlutterContacts.requestPermission(readonly: true);
+                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ok ? 'Contacts allowed' : 'Contacts blocked. Allow them in phone settings.')));
+                },
+                child: const Text('Contacts'),
+              ),
+            ]),
+          ]),
+        ),
+        const SizedBox(height: 12),
         FilledButton(
           onPressed: () async {
             core.key = ctl.text.trim();
@@ -988,6 +1168,11 @@ class _ToolsState extends State<Tools> {
               ]),
               for (var i = 0; i < core.notes.length; i++)
                 ListTile(dense: true, contentPadding: EdgeInsets.zero, title: t(core.notes[i]), trailing: IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => core.delNote(i))),
+            ]),
+            box('Ultron remembers', [
+              if (core.facts.isEmpty) t('Nothing yet. Tell Ultron: remember that I like early workouts.', c: tx2),
+              for (var i = 0; i < core.facts.length; i++)
+                ListTile(dense: true, contentPadding: EdgeInsets.zero, title: t(core.facts[i]), trailing: IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => core.delFact(i))),
             ]),
             box('Body weight', [
               Row(children: [
