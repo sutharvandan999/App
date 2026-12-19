@@ -5,13 +5,6 @@ on:
     branches: [main]
     paths-ignore: ['index.html', 'README.md']
 permissions:
-  contents: writename: Build APK
-on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-    paths-ignore: ['index.html', 'README.md']
-permissions:
   contents: write
 concurrency:
   group: build
@@ -19,7 +12,7 @@ concurrency:
 jobs:
   apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -42,76 +35,39 @@ jobs:
           flutter create --platforms=android --project-name ultron --org com.vandan _gen
           cp -r _gen/android android
           rm -rf _gen
-          M=android/app/src/main/AndroidManifest.xml
-          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.RECORD_AUDIO"/><uses-permission android:name="android.permission.READ_CONTACTS"/><uses-permission android:name="com.android.alarm.permission.SET_ALARM"/><application|' $M
-          sed -i 's|<queries>|<queries><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent><intent><action android:name="android.intent.action.VIEW"/><data android:scheme="tel"/></intent><intent><action android:name="android.intent.action.VIEW"/><data android:scheme="sms"/></intent><intent><action android:name="android.intent.action.VIEW"/><data android:scheme="geo"/></intent>|' $M
-          sed -i 's|android:label="ultron"|android:label="Ultron"|' $M
-          sed -i 's/-Xmx8G/-Xmx4G/' android/gradle.properties
           cp -r icons/* android/app/src/main/res/
-      - name: Force compileSdk 36 for all plugins
-        run: |
-          mkdir -p ~/.gradle/init.d
-          cat > ~/.gradle/init.d/sdk.gradle <<'GRADLE'
-          allprojects {
-            afterEvaluate { p ->
-              def a = p.extensions.findByName('android')
-              if (a != null) { a.compileSdk = 36 }
-            }
-            tasks.configureEach { t ->
-              if (t.name.startsWith('lintVital') || t.name.startsWith('lintAnalyze') || t.name.startsWith('lintReport')) t.enabled = false
-            }
-          }
-          GRADLE
-      - run: flutter pub get
-      - name: Build APK (32 and 64 bit)
-        run: flutter build apk --release --no-shrink --target-platform android-arm,android-arm64
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ultron-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Ultron latest
-          target_commitish: ${{ github.sha }}
-          make_latest: true
-          files: build/app/outputs/flutter-apk/app-release.apk
-
-concurrency:
-  group: build
-  cancel-in-progress: true
-jobs:
-  apk:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ hashFiles('pubspec.yaml') }}
-          restore-keys: gradle-
-      - name: Generate Android project
-        run: |
-          flutter create --platforms=android --project-name ultron --org com.vandan _gen
-          cp -r _gen/android android
-          rm -rf _gen
-          M=android/app/src/main/AndroidManifest.xml
-          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.RECORD_AUDIO"/><application|' $M
-          sed -i 's|<queries>|<queries><intent><action android:name="android.speech.RecognitionService"/></intent>|' $M
-          sed -i 's|android:label="ultron"|android:label="Ultron"|' $M
-          sed -i 's/-Xmx8G/-Xmx4G/' android/gradle.properties
-          cp -r icons/* android/app/src/main/res/
+          python3 <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          perms = (
+              '<uses-permission android:name="android.permission.INTERNET"/>'
+              '<uses-permission android:name="android.permission.RECORD_AUDIO"/>'
+              '<uses-permission android:name="android.permission.READ_CONTACTS"/>'
+              '<uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>'
+          )
+          s = s.replace('<application', perms + '<application', 1)
+          q = (
+              '<intent><action android:name="android.speech.RecognitionService"/></intent>'
+              '<intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent>'
+              '<intent><action android:name="android.intent.action.VIEW"/><data android:scheme="tel"/></intent>'
+              '<intent><action android:name="android.intent.action.VIEW"/><data android:scheme="sms"/></intent>'
+              '<intent><action android:name="android.intent.action.VIEW"/><data android:scheme="geo"/></intent>'
+              '<intent><action android:name="android.intent.action.VIEW"/><data android:scheme="google.navigation"/></intent>'
+              '<intent><action android:name="android.intent.action.VIEW"/><data android:scheme="whatsapp"/></intent>'
+              '<intent><action android:name="android.intent.action.VIEW"/><data android:scheme="vnd.youtube"/></intent>'
+              '<intent><action android:name="android.intent.action.VIEW"/><data android:scheme="instagram"/></intent>'
+              '<intent><action android:name="android.intent.action.VIEW"/><data android:scheme="spotify"/></intent>'
+              '<intent><action android:name="android.intent.action.SENDTO"/><data android:scheme="mailto"/></intent>'
+              '<intent><action android:name="android.media.action.IMAGE_CAPTURE"/></intent>'
+              '<intent><action android:name="android.intent.action.DIAL"/></intent>'
+          )
+          if '<queries>' in s:
+              s = s.replace('<queries>', '<queries>' + q, 1)
+          else:
+              s = s.replace('</manifest>', '<queries>' + q + '</queries></manifest>', 1)
+          s = s.replace('android:label="ultron"', 'android:label="Ultron"')
+          open(p, 'w').write(s)
+          PY
       - name: Force compileSdk 36 for all plugins
         run: |
           mkdir -p ~/.gradle/init.d
