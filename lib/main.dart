@@ -180,7 +180,7 @@ class Core extends ChangeNotifier {
   Future<void> next() => play(idx + 1);
   static const gv = ['Charon', 'Orus', 'Fenrir', 'Puck'];
 
-  String pick(List<String> l) => l[rnd.nextInt(l.length)];
+  String choose(List<String> l) => l[rnd.nextInt(l.length)];
 
   Future<void> playBytes(Uint8List b) async {
     final done = voice.onPlayerComplete.first;
@@ -329,7 +329,7 @@ class Core extends ChangeNotifier {
       }
       var cmd = t.substring(m.end).replaceFirst(RegExp(r'^[\s,.!?]+'), '');
       if (cmd.isEmpty) {
-        await say(pick(['Yes, $owner?', 'Listening.', 'Go ahead.', 'At your service.', 'I am here.']));
+        await say(choose(['Yes, $owner?', 'Listening.', 'Go ahead.', 'At your service.', 'I am here.']));
         cmd = await hear(8);
       }
       if (cmd.trim().isNotEmpty) await handle(cmd);
@@ -350,16 +350,16 @@ class Core extends ChangeNotifier {
     var mood = 'warm';
     if (l.startsWith('note ')) {
       addNote(text.substring(5));
-      reply = pick(['Noted.', 'Saved to your notes.', 'Got it, written down.']);
+      reply = choose(['Noted.', 'Saved to your notes.', 'Got it, written down.']);
     } else if (l.contains('next song') || l.contains('skip song')) {
       await next();
-      reply = pick(['Skipping.', 'Next one.', 'Here is another.', 'Switching it up.']);
+      reply = choose(['Skipping.', 'Next one.', 'Here is another.', 'Switching it up.']);
     } else if (l.contains('pause') || l.contains('stop music')) {
       if (playing) await toggle();
-      reply = pick(['Paused.', 'Music off.', 'Quiet it is.']);
+      reply = choose(['Paused.', 'Music off.', 'Quiet it is.']);
     } else if (l.contains('play music') || l.contains('play song')) {
       if (!playing) await toggle();
-      reply = pick(['Music is on.', 'Playing.', 'Back on, then.']);
+      reply = choose(['Music is on.', 'Playing.', 'Back on, then.']);
     } else {
       reply = await ask(msgs.length > 10 ? msgs.sublist(msgs.length - 10) : msgs);
       final mt = RegExp(r'^\[(\w+)\]\s*').firstMatch(reply);
@@ -520,7 +520,7 @@ class _TrainState extends State<Train> {
       }
       if (rest <= 1) {
         x.cancel();
-        core.say(core.pick(['Rest is over, $owner. Next set.', 'Time. Go again.', 'The clock is up. Next set.', 'Back to it, $owner.', 'Ready when you are. Next set.']), 'firm and energetic');
+        core.say(core.choose(['Rest is over, $owner. Next set.', 'Time. Go again.', 'The clock is up. Next set.', 'Back to it, $owner.', 'Ready when you are. Next set.']), 'firm and energetic');
       }
       setState(() => rest = math.max(0, rest - 1));
     });
@@ -528,7 +528,7 @@ class _TrainState extends State<Train> {
 
   Future<void> start() async {
     if (!core.playing) await core.toggle();
-    core.say(core.pick(['Ready, $owner. $day day. Let us begin.', '$day day, then. Make it count, $owner.', 'Music is up. $day day starts now.', 'Alright $owner, $day day. Show me what you have.']), 'energetic');
+    core.say(core.choose(['Ready, $owner. $day day. Let us begin.', '$day day, then. Make it count, $owner.', 'Music is up. $day day starts now.', 'Alright $owner, $day day. Show me what you have.']), 'energetic');
   }
 
   @override
