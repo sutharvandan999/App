@@ -66,7 +66,11 @@ class Core extends ChangeNotifier {
   late final tts = FlutterTts();
   late final voice = AudioPlayer();
   bool hooked = false, natural = true;
-  String lang = 'en-IN', gem = '', provider = 'groq', voiceError = '';
+  String lang = 'en-IN', gem = '', provider = 'groq', voiceError = '', state = 'idle', heard = '', voiceName = 'daniel';
+  final stt = SpeechToText();
+  final rnd = math.Random();
+  final msgs = <Map<String, String>>[];
+  bool handsFree = false, busy = false, sttReady = false;
   List<String> songs = [];
   int idx = -1;
   bool playing = false;
@@ -81,12 +85,15 @@ class Core extends ChangeNotifier {
     gem = prefs.getString('gem') ?? '';
     provider = prefs.getString('provider') ?? 'groq';
     natural = prefs.getBool('natural') ?? true;
+    voiceName = prefs.getString('voice') ?? 'daniel';
   }
 
   String get langName => lang == 'hi-IN' ? 'Hindi' : lang == 'gu-IN' ? 'Gujarati' : 'English';
 
-  String get sys =>
-      'You are Ultron, the personal and home-gym assistant of Suthar Vandan. Call him Vandan. Answer briefly in $langName, in plain spoken sentences without markdown. Begin every reply with exactly one mood tag in square brackets, one of [cheerful], [calm], [firm], [excited], [warm], chosen to fit what you say.';
+  String get sys {
+    final n = DateTime.now();
+    return 'You are Ultron, a Jarvis-style personal and home-gym assistant for Suthar Vandan; call him Vandan. Time now ${n.hour}:${n.minute.toString().padLeft(2, '0')}, date ${today()}. His workout streak is ${streak()} days. Speak like a calm, witty, capable assistant: one or two short sentences under 180 characters, plain spoken $langName, no markdown. Never reuse wording from your earlier replies; vary how you open and phrase things. Begin every reply with exactly one mood tag in square brackets, one of [cheerful], [calm], [firm], [excited], [warm].';
+  }
 
   List<String> get notes => prefs.getStringList('notes') ?? [];
   void addNote(String n) {
@@ -171,33 +178,203 @@ class Core extends ChangeNotifier {
   }
 
   Future<void> next() => play(idx + 1);
-  Future<void> say(String s, [String mood = 'warm']) async {
-    if (natural && gem.isNotEmpty) {
-      int code = 0;
-      try {
-        final r = await http.post(Uri.parse('${gbase}gemini-3.1-flash-tts-preview:generateContent'),
-            headers: {'x-goog-api-key': gem, 'Content-Type': 'application/json'},
+  static const gv = ['Charon', 'Orus', 'Fenrir', 'Puck'];
+
+  String pick(List<String> l) => l[rnd.nextInt(l.length)];
+
+  Future<void> playBytes(Uint8List b) async {
+    final done = voice.onPlayerComplete.first;
+    await voice.play(BytesSource(b));
+    try {
+      await done.timeout(const Duration(seconds: 45));
+    } catch (_) {}
+  }
+
+  Future<bool> sayGemini(String s, String mood) async {
+    if (gem.isEmpty) return false;
+    int code = 0;
+    try {
+      final r = await http.post(Uri.parse('${gbase}gemini-3.1-flash-tts-preview:generateContent'),
+          headers: {'x-goog-api-key': gem, 'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'contents': [{'parts': [{'text': 'Speak as Jarvis would: a calm, composed British AI assistant with dry wit, in a $mood tone. Say: $s'}]}],
+            'generationConfig': {
+              'responseModalities': ['AUDIO'],
+              'speechConfig': {'voiceConfig': {'prebuiltVoiceConfig': {'voiceName': gv.contains(voiceName) ? voiceName : 'Charon'}}}
+            }
+          }));
+      code = r.statusCode;
+      final d = jsonDecode(r.body)['candidates'][0]['content']['parts'][0]['inlineData']['data'];
+      await playBytes(wav(base64Decode(d)));
+      return true;
+    } catch (_) {
+      voiceError = 'Gemini voice failed (code $code).';
+      return false;
+    }
+  }
+
+  Future<bool> sayGroq(String s, String mood) async {
+    if (key.isEmpty || lang != 'en-IN') return false;
+    int code = 0;
+    try {
+      final chunks = <String>[];
+      var cur = '';
+      for (final m in RegExp(r'[^.!?]+[.!?]*').allMatches(s)) {
+        final p = m.group(0)!.trim();
+        if (p.isEmpty) continue;
+        if (cur.isNotEmpty && cur.length + p.length > 170) {
+          chunks.add(cur);
+          cur = '';
+        }
+        cur = cur.isEmpty ? p : '$cur $p';
+      }
+      if (cur.isNotEmpty) chunks.add(cur);
+      for (final c in chunks) {
+        final r = await http.post(Uri.parse('https://api.groq.com/openai/v1/audio/speech'),
+            headers: {'Authorization': 'Bearer $key', 'Content-Type': 'application/json'},
             body: jsonEncode({
-              'contents': [{'parts': [{'text': 'Say in a $mood, natural, human tone: $s'}]}],
-              'generationConfig': {
-                'responseModalities': ['AUDIO'],
-                'speechConfig': {'voiceConfig': {'prebuiltVoiceConfig': {'voiceName': 'Kore'}}}
-              }
+              'model': 'canopylabs/orpheus-v1-english',
+              'voice': gv.contains(voiceName) ? 'daniel' : voiceName,
+              'input': '[${mood.split(' ').first}] ${c.substring(0, math.min(c.length, 190))}',
+              'response_format': 'wav'
             }));
         code = r.statusCode;
-        final d = jsonDecode(r.body)['candidates'][0]['content']['parts'][0]['inlineData']['data'];
-        await voice.play(BytesSource(wav(base64Decode(d))));
-        voiceError = '';
-        return;
-      } catch (_) {
-        voiceError = 'Natural voice failed (code $code), using the phone voice.';
+        if (code != 200) throw code;
+        await playBytes(r.bodyBytes);
+      }
+      return true;
+    } catch (_) {
+      voiceError = 'Groq voice failed (code $code). If it says terms, accept the Orpheus terms in the Groq console playground.';
+      return false;
+    }
+  }
+
+  Future<void> say(String s, [String mood = 'warm']) async {
+    busy = true;
+    var ok = false;
+    if (natural) {
+      ok = gv.contains(voiceName) ? (await sayGemini(s, mood) || await sayGroq(s, mood)) : (await sayGroq(s, mood) || await sayGemini(s, mood));
+    }
+    if (ok) voiceError = '';
+    if (!ok) {
+      try {
+        await tts.awaitSpeakCompletion(true);
+        await tts.setLanguage(lang);
+        await tts.setSpeechRate(.5);
+        await tts.speak(s);
+      } catch (_) {}
+    }
+    busy = false;
+  }
+
+  Future<String> hear(int secs) async {
+    if (!sttReady) sttReady = await stt.initialize();
+    if (!sttReady) return '';
+    final c = Completer<String>();
+    state = 'listening';
+    heard = '';
+    notifyListeners();
+    await stt.listen(
+        localeId: lang.replaceAll('-', '_'),
+        listenFor: Duration(seconds: secs),
+        pauseFor: const Duration(seconds: 3),
+        onResult: (r) {
+          heard = r.recognizedWords;
+          notifyListeners();
+          if (r.finalResult && !c.isCompleted) c.complete(r.recognizedWords);
+        });
+    final out = await c.future.timeout(Duration(seconds: secs + 3), onTimeout: () => heard);
+    await stt.stop();
+    state = 'idle';
+    notifyListeners();
+    return out;
+  }
+
+  Future<void> manual() async {
+    if (busy) return;
+    if (stt.isListening) {
+      await stt.stop();
+      return;
+    }
+    final t = await hear(10);
+    if (t.trim().isNotEmpty) await handle(t);
+  }
+
+  void setHands(bool v) {
+    handsFree = v;
+    if (v) {
+      loop();
+    } else {
+      stt.stop();
+      state = 'idle';
+    }
+    notifyListeners();
+  }
+
+  Future<void> loop() async {
+    while (handsFree) {
+      if (busy) {
+        await Future.delayed(const Duration(milliseconds: 400));
+        continue;
+      }
+      final t = await hear(20);
+      if (!sttReady) {
+        handsFree = false;
+        break;
+      }
+      final m = RegExp(r'(ultron|altron|oltron|ultran)').firstMatch(t.toLowerCase());
+      if (m == null) {
+        await Future.delayed(const Duration(milliseconds: 300));
+        continue;
+      }
+      var cmd = t.substring(m.end).replaceFirst(RegExp(r'^[\s,.!?]+'), '');
+      if (cmd.isEmpty) {
+        await say(pick(['Yes, $owner?', 'Listening.', 'Go ahead.', 'At your service.', 'I am here.']));
+        cmd = await hear(8);
+      }
+      if (cmd.trim().isNotEmpty) await handle(cmd);
+    }
+    state = 'idle';
+    notifyListeners();
+  }
+
+  Future<void> handle(String text) async {
+    text = text.trim();
+    if (text.isEmpty) return;
+    busy = true;
+    msgs.add({'role': 'user', 'content': text});
+    state = 'thinking';
+    notifyListeners();
+    final l = text.toLowerCase();
+    String reply;
+    var mood = 'warm';
+    if (l.startsWith('note ')) {
+      addNote(text.substring(5));
+      reply = pick(['Noted.', 'Saved to your notes.', 'Got it, written down.']);
+    } else if (l.contains('next song') || l.contains('skip song')) {
+      await next();
+      reply = pick(['Skipping.', 'Next one.', 'Here is another.', 'Switching it up.']);
+    } else if (l.contains('pause') || l.contains('stop music')) {
+      if (playing) await toggle();
+      reply = pick(['Paused.', 'Music off.', 'Quiet it is.']);
+    } else if (l.contains('play music') || l.contains('play song')) {
+      if (!playing) await toggle();
+      reply = pick(['Music is on.', 'Playing.', 'Back on, then.']);
+    } else {
+      reply = await ask(msgs.length > 10 ? msgs.sublist(msgs.length - 10) : msgs);
+      final mt = RegExp(r'^\[(\w+)\]\s*').firstMatch(reply);
+      if (mt != null) {
+        mood = mt.group(1)!;
+        reply = reply.substring(mt.end);
       }
     }
-    try {
-      await tts.setLanguage(lang);
-      await tts.setSpeechRate(.5);
-      await tts.speak(s);
-    } catch (_) {}
+    msgs.add({'role': 'assistant', 'content': reply});
+    state = 'speaking';
+    notifyListeners();
+    await say(reply, mood);
+    state = 'idle';
+    busy = false;
+    notifyListeners();
   }
 
   Future<String> ask(List<Map<String, String>> h) async {
@@ -207,15 +384,18 @@ class Core extends ChangeNotifier {
       final r = await http.post(Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
           headers: {'Authorization': 'Bearer $key', 'Content-Type': 'application/json'},
           body: jsonEncode({
-            'model': 'llama-3.3-70b-versatile',
+            'model': 'openai/gpt-oss-120b',
+            'reasoning_effort': 'low',
             'messages': [
               {'role': 'system', 'content': sys},
               ...h
             ]
           }));
-      return jsonDecode(utf8.decode(r.bodyBytes))['choices'][0]['message']['content'];
-    } catch (_) {
-      return 'I could not reach Groq. Check the key and the connection.';
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      if (r.statusCode != 200) return '[calm] Groq said: ${j['error']?['message'] ?? r.statusCode}';
+      return j['choices'][0]['message']['content'];
+    } catch (e) {
+      return '[calm] I could not reach Groq. $e';
     }
   }
 }
@@ -340,7 +520,7 @@ class _TrainState extends State<Train> {
       }
       if (rest <= 1) {
         x.cancel();
-        core.say('Rest is over, $owner. Next set.', 'firm and energetic');
+        core.say(core.pick(['Rest is over, $owner. Next set.', 'Time. Go again.', 'The clock is up. Next set.', 'Back to it, $owner.', 'Ready when you are. Next set.']), 'firm and energetic');
       }
       setState(() => rest = math.max(0, rest - 1));
     });
@@ -348,7 +528,7 @@ class _TrainState extends State<Train> {
 
   Future<void> start() async {
     if (!core.playing) await core.toggle();
-    core.say('Ready, $owner. $day day. Let us begin.', 'energetic');
+    core.say(core.pick(['Ready, $owner. $day day. Let us begin.', '$day day, then. Make it count, $owner.', 'Music is up. $day day starts now.', 'Alright $owner, $day day. Show me what you have.']), 'energetic');
   }
 
   @override
@@ -454,118 +634,116 @@ class Talk extends StatefulWidget {
   State<Talk> createState() => _TalkState();
 }
 
-class _TalkState extends State<Talk> {
-  final msgs = <Map<String, String>>[];
+class _TalkState extends State<Talk> with SingleTickerProviderStateMixin {
+  late final AnimationController ac = AnimationController(vsync: this, duration: const Duration(seconds: 6))..repeat();
   final ctl = TextEditingController();
-  final stt = SpeechToText();
-  bool listening = false, busy = false;
 
-  Future<void> send(String text) async {
-    text = text.trim();
-    if (text.isEmpty) return;
-    ctl.clear();
-    setState(() {
-      msgs.add({'role': 'user', 'content': text});
-      busy = true;
-    });
-    final l = text.toLowerCase();
-    String reply;
-    if (l.contains('next song')) {
-      await core.next();
-      reply = 'Next song.';
-    } else if (l.startsWith('note ')) {
-      core.addNote(text.substring(5));
-      reply = 'Note saved.';
-    } else if (l.contains('pause') || l.contains('stop music')) {
-      if (core.playing) await core.toggle();
-      reply = 'Music paused.';
-    } else if (l.contains('play music')) {
-      if (!core.playing) await core.toggle();
-      reply = 'Playing your music.';
-    } else {
-      reply = await core.ask(msgs.length > 10 ? msgs.sublist(msgs.length - 10) : msgs);
-    }
-    var mood = 'warm';
-    final mt = RegExp(r'^\[(\w+)\]\s*').firstMatch(reply);
-    if (mt != null) {
-      mood = mt.group(1)!;
-      reply = reply.substring(mt.end);
-    }
-    setState(() {
-      msgs.add({'role': 'assistant', 'content': reply});
-      busy = false;
-    });
-    core.say(reply, mood);
+  @override
+  void dispose() {
+    ac.dispose();
+    super.dispose();
   }
 
-  Future<void> mic() async {
-    if (listening) {
-      await stt.stop();
-      setState(() => listening = false);
-      return;
+  String status() => core.state == 'listening'
+      ? (core.heard.isEmpty ? 'Listening' : core.heard)
+      : core.state == 'thinking'
+          ? 'Thinking'
+          : core.state == 'speaking'
+              ? 'Speaking'
+              : core.handsFree
+                  ? 'Say "Hey Ultron"'
+                  : 'Tap the ring to talk';
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: core,
+        builder: (_, __) {
+          final recent = core.msgs.length > 6 ? core.msgs.sublist(core.msgs.length - 6) : core.msgs;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+            child: Column(children: [
+              Row(children: [
+                Expanded(child: t('Ultron', size: 28, w: FontWeight.w500)),
+                IconButton(
+                  icon: const Icon(Icons.settings_outlined),
+                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Scaffold(appBar: AppBar(title: const Text('Setup'), backgroundColor: bg), body: const Setup()))),
+                ),
+              ]),
+              const SizedBox(height: 8),
+              GestureDetector(
+                onTap: core.manual,
+                child: AnimatedBuilder(animation: ac, builder: (_, __) => CustomPaint(size: const Size(220, 220), painter: Orb(ac.value, core.state, core.handsFree))),
+              ),
+              const SizedBox(height: 12),
+              t(status(), size: 16, c: tx2),
+              const SizedBox(height: 16),
+              Expanded(
+                child: ListView(children: [
+                  for (final m in recent)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Align(
+                        alignment: m['role'] == 'user' ? Alignment.centerRight : Alignment.centerLeft,
+                        child: Text(m['content']!, textAlign: m['role'] == 'user' ? TextAlign.right : TextAlign.left, style: TextStyle(fontSize: m['role'] == 'user' ? 14 : 18, height: 1.35, color: m['role'] == 'user' ? tx3 : tx)),
+                      ),
+                    ),
+                ]),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Hey Ultron hands-free'),
+                subtitle: const Text('Works while the app is open and the screen is on'),
+                value: core.handsFree,
+                onChanged: core.setHands,
+              ),
+              Row(children: [
+                Expanded(child: TextField(controller: ctl, onSubmitted: (v) { ctl.clear(); core.handle(v); }, decoration: deco('Type to Ultron'))),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  onPressed: () {
+                    final v = ctl.text;
+                    ctl.clear();
+                    core.handle(v);
+                  },
+                  icon: const Icon(Icons.arrow_upward),
+                  style: IconButton.styleFrom(minimumSize: const Size(56, 56), backgroundColor: accent, foregroundColor: onAccent),
+                ),
+              ]),
+            ]),
+          );
+        },
+      );
+}
+
+class Orb extends CustomPainter {
+  final double t;
+  final String st;
+  final bool hf;
+  Orb(this.t, this.st, this.hf);
+  @override
+  void paint(Canvas c, Size s) {
+    final m = s.center(Offset.zero);
+    final r = s.shortestSide / 2;
+    final sp = st == 'thinking' ? 6 : st == 'speaking' ? 3 : st == 'listening' ? 2 : 1;
+    final active = st != 'idle';
+    final on = active || hf ? accent : const Color(0x33FFFFFF);
+    for (var i = 0; i < 60; i++) {
+      final a = -math.pi / 2 + i * math.pi / 30 + t * 2 * math.pi * sp / 6;
+      final pulse = active ? (math.sin(t * 2 * math.pi * 12 + i * .6) + 1) / 2 : 0.0;
+      final len = 10 + pulse * (st == 'speaking' ? 16 : 8);
+      final d = Offset(math.cos(a), math.sin(a));
+      c.drawLine(m + d * (r - len - 4), m + d * (r - 4), Paint()..color = on..strokeWidth = 3..strokeCap = StrokeCap.round);
     }
-    if (!await stt.initialize()) return;
-    setState(() => listening = true);
-    stt.listen(localeId: core.lang.replaceAll('-', '_'), onResult: (r) {
-      if (r.finalResult) {
-        setState(() => listening = false);
-        send(r.recognizedWords);
-      }
-    });
+    for (var i = 0; i < 36; i++) {
+      final a = -math.pi / 2 + i * math.pi / 18 - t * 2 * math.pi * sp / 6;
+      final d = Offset(math.cos(a), math.sin(a));
+      c.drawLine(m + d * (r * .5), m + d * (r * .58), Paint()..color = (active ? accent : const Color(0x22FFFFFF))..strokeWidth = 2..strokeCap = StrokeCap.round);
+    }
+    c.drawCircle(m, r * .1, Paint()..color = on);
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
-        child: Column(children: [
-          Row(children: [
-            Expanded(child: t('Ultron', size: 28, w: FontWeight.w500)),
-            IconButton(
-              icon: const Icon(Icons.settings_outlined),
-              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Scaffold(appBar: AppBar(title: const Text('Setup'), backgroundColor: bg), body: const Setup()))),
-            ),
-          ]),
-          const SizedBox(height: 4),
-          Align(alignment: Alignment.centerLeft, child: t('Ask anything, $owner', c: tx2)),
-          const SizedBox(height: 16),
-          Expanded(
-            child: ListView(children: [
-              for (final m in msgs)
-                Align(
-                  alignment: m['role'] == 'user' ? Alignment.centerRight : Alignment.centerLeft,
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.all(12),
-                    constraints: const BoxConstraints(maxWidth: 300),
-                    decoration: card(m['role'] == 'user' ? s2 : s1),
-                    child: t(m['content']!),
-                  ),
-                ),
-              if (busy) t('Thinking', c: tx3),
-            ]),
-          ),
-          Row(children: [
-            Expanded(
-              child: TextField(
-                controller: ctl,
-                onSubmitted: send,
-                decoration: InputDecoration(
-                  hintText: 'Message',
-                  filled: true,
-                  fillColor: s1,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: hair)),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.filled(
-              onPressed: mic,
-              icon: Icon(listening ? Icons.stop : Icons.mic),
-              style: IconButton.styleFrom(minimumSize: const Size(56, 56), backgroundColor: accent, foregroundColor: onAccent),
-            ),
-          ]),
-        ]),
-      );
+  bool shouldRepaint(Orb o) => true;
 }
 
 class Music extends StatelessWidget {
@@ -646,9 +824,34 @@ class _SetupState extends State<Setup> {
         const SizedBox(height: 12),
         TextField(controller: gctl, obscureText: true, decoration: deco('Google AI Studio key')),
         const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          value: core.voiceName,
+          decoration: deco('Ultron voice'),
+          items: const [
+            DropdownMenuItem(value: 'daniel', child: Text('Daniel · Groq')),
+            DropdownMenuItem(value: 'troy', child: Text('Troy · Groq')),
+            DropdownMenuItem(value: 'austin', child: Text('Austin · Groq')),
+            DropdownMenuItem(value: 'Charon', child: Text('Charon · Gemini, deep')),
+            DropdownMenuItem(value: 'Orus', child: Text('Orus · Gemini, firm')),
+            DropdownMenuItem(value: 'Fenrir', child: Text('Fenrir · Gemini')),
+            DropdownMenuItem(value: 'Puck', child: Text('Puck · Gemini, lively')),
+          ],
+          onChanged: (v) {
+            core.voiceName = v ?? 'daniel';
+            core.prefs.setString('voice', core.voiceName);
+          },
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton(
+          onPressed: () async {
+            await core.say('Hello Vandan. All systems are online.');
+            setState(() {});
+          },
+          child: const Text('Test voice'),
+        ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Natural voice (needs Google key)'),
+          title: const Text('Natural voice'),
           value: core.natural,
           onChanged: (v) => setState(() {
             core.natural = v;
