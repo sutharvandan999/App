@@ -37,19 +37,17 @@ class _TalkPageState extends State<TalkPage> {
 
   Widget bubble(Map<String, String> m) {
     final me = m['role'] == 'user';
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Align(
-        alignment: me ? Alignment.centerRight : Alignment.centerLeft,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 300),
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          decoration: BoxDecoration(
-            color: me ? null : panel,
-            border: me ? null : const Border(left: BorderSide(color: accent, width: 2)),
-          ),
-          child: hudText(m['content'] ?? '', size: me ? 14 : 16, c: me ? muted : ink),
+    return Align(
+      alignment: me ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        constraints: const BoxConstraints(maxWidth: 300),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: me ? const Color(0xFF123A3A) : panel,
+          borderRadius: BorderRadius.circular(18),
         ),
+        child: hudText(m['content'] ?? '', size: me ? 14 : 16),
       ),
     );
   }
@@ -77,16 +75,26 @@ class _TalkPageState extends State<TalkPage> {
               ]),
               GestureDetector(
                 onTap: core.talkOnce,
-                child: Reactor(state: core.state, size: 190),
+                child: Reactor(state: core.state, size: 180),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 6),
               hudText(core.statusLine, c: muted),
-              if (core.voiceError.isNotEmpty) hudText(core.voiceError, size: 12, c: warn),
+              if (core.wakeError.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                hudText(core.wakeError, size: 12, c: warn),
+              ],
+              if (core.voiceError.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                hudText(core.voiceError, size: 12, c: warn),
+              ],
               const SizedBox(height: 10),
               Expanded(
                 child: recent.isEmpty
                     ? Center(
-                        child: hudText('Say "Hey Ultron" or tap the ring. Or pick a suggestion below.', c: muted),
+                        child: hudText(
+                          'Say "Hey Ultron" or tap the ring. Or pick a suggestion below.',
+                          c: muted,
+                        ),
                       )
                     : ListView(
                         reverse: true,
@@ -95,22 +103,33 @@ class _TalkPageState extends State<TalkPage> {
               ),
               const SizedBox(height: 8),
               SizedBox(
-                height: 38,
+                height: 40,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   children: [
                     for (final c in chips)
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
-                        child: ActionChip(label: Text(c), onPressed: () => core.handle(c)),
+                        child: ActionChip(
+                          label: Text(c),
+                          backgroundColor: panel,
+                          side: const BorderSide(color: line),
+                          onPressed: () => core.handle(c),
+                        ),
                       ),
                   ],
                 ),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: hudText('Hey Ultron, hands-free'),
-                subtitle: hudText('Works while the app is open and the screen is on', size: 12, c: muted),
+                title: hudText('Hey Ultron, always listening'),
+                subtitle: hudText(
+                  core.wakeReady
+                      ? 'On. Works while the app is open.'
+                      : 'Needs the offline model, or a Picovoice key.',
+                  size: 12,
+                  c: muted,
+                ),
                 value: core.handsFree,
                 onChanged: core.setHandsFree,
               ),

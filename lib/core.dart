@@ -13,7 +13,16 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:porcupine_flutter/porcupine_manager.dart';
+import 'package:archive/archive.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:vosk_flutter_service/vosk_flutter.dart';
 
 const owner = 'Vandan';
 const gbase = 'https://generativelanguage.googleapis.com/v1beta/models/';
@@ -21,6 +30,8 @@ const groqChat = 'openai/gpt-oss-120b';
 const groqTts = 'canopylabs/orpheus-v1-english';
 const geminiChat = 'gemini-flash-latest';
 const defaultTts = 'gemini-2.5-flash-preview-tts';
+const voskModelName = 'vosk-model-small-en-us-0.15';
+const voskUrl = 'https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip';
 const geminiVoices = ['Charon', 'Orus', 'Fenrir', 'Puck'];
 const groqVoices = ['daniel', 'troy', 'austin', 'diana', 'hannah', 'autumn'];
 const toneOk = {'cheerful', 'calm', 'excited', 'warm', 'friendly'};
@@ -122,12 +133,37 @@ class Core extends ChangeNotifier {
   int rest = 0;
   Timer? _rt;
   Completer<void>? _spoken;
+  PorcupineManager? _pm;
+  bool wakeReady = false;
+  String wakeError = '';
+  String lastErr = '';
+  String groqErr = '';
+  String geminiErr = '';
+  dynamic _vosk;
+  dynamic _voskModel;
+  dynamic _voskRec;
+  dynamic _speech;
+  Completer<String>? _voskWaiter;
+  String offlineStatus = '';
+  bool _usingVosk = false;
+  String wakeHeard = '';
 
   Future<void> init() async {
     prefs = await SharedPreferences.getInstance();
     songs = prefs.getStringList('songs') ?? [];
     player.onPlayerComplete.listen((_) => next());
     await tts.awaitSpeakCompletion(true);
+    try {
+      await FlutterForegroundTask.init(
+        androidNotificationOptions: AndroidNotificationOptions(
+          channelId: 'ultron_wake',
+          channelName: 'Hey Ultron',
+          channelDescription: 'Shows while Hey Ultron is listening',
+        ),
+        iosNotificationOptions: IOSNotificationOptions(),
+        foregroundTaskOptions: ForegroundTaskOptions(allowWakeLock: true),
+      );
+    } catch (_) {}
   }
 
   String get groqKey => prefs.getString('groq') ?? '';
@@ -138,6 +174,8 @@ class Core extends ChangeNotifier {
   String get lang => prefs.getString('lang') ?? 'en-IN';
   String get city => prefs.getString('city') ?? '';
   String get ttsModel => prefs.getString('ttsModel') ?? defaultTts;
+  String get picoKey => prefs.getString('pico') ?? '';
+  bool get offlineOn => prefs.getBool('offline') ?? true;
   List<String> get facts => prefs.getStringList('facts') ?? [];
   List<String> get notes => prefs.getStringList('notes') ?? [];
   List<String> get weights => prefs.getStringList('weights') ?? [];
@@ -171,7 +209,11 @@ class Core extends ChangeNotifier {
     if (state == 'listening') return heard.isEmpty ? 'Listening' : heard;
     if (state == 'thinking') return 'Thinking';
     if (state == 'speaking') return 'Speaking';
-    return handsFree ? 'Listening for "Hey Ultron"' : 'Standing by';
+    if (lastErr.isNotEmpty) return 'Could not hear. Try again.';
+    if (handsFree && wakeReady) {
+      return wakeHeard.isEmpty ? 'Say "Hey Ultron"' : 'Heard: $wakeHeard';
+    }
+    return 'Standing by';
   }
 
   String get sys {
@@ -323,14 +365,15 @@ class Core extends ChangeNotifier {
         }),
       );
       if (r.statusCode != 200) {
-        voiceError = 'Gemini voice: error ${r.statusCode}. Check the voice model name in Setup.';
+        geminiErr = 'Gemini voice: error ${r.statusCode}. Check the voice model name in Setup.';
         return false;
       }
       final d = jsonDecode(r.body)['candidates'][0]['content']['parts'][0]['inlineData']['data'] as String;
+      geminiErr = '';
       await playBytes(wav(base64Decode(d)));
       return true;
     } catch (_) {
-      voiceError = 'Gemini voice failed. Check the connection and the voice model name in Setup.';
+      geminiErr = 'Gemini voice failed. Check the connection and the voice model name.';
       return false;
     }
   }
@@ -352,33 +395,38 @@ class Core extends ChangeNotifier {
     return out;
   }
 
+  String _groqMsg(http.Response r) {
+    try {
+      final j = jsonDecode(r.body);
+      final e = j is Map ? j['error'] : null;
+      final msg = e is Map ? e['message'] : null;
+      return 'Groq voice: ${msg ?? 'error ${r.statusCode}'}.';
+    } catch (_) {
+      return 'Groq voice: error ${r.statusCode}.';
+    }
+  }
+
   Future<bool> sayGroq(String s, String mood) async {
     if (groqKey.isEmpty || lang != 'en-IN') return false;
     final v = groqVoices.contains(voice) ? voice : 'daniel';
-    var code = 0;
     try {
-      for (final c in chunk(s, 170)) {
+      for (final c in chunk(s, 150)) {
         final text = c.length > 190 ? c.substring(0, 190) : c;
         final r = await http.post(
           Uri.parse('https://api.groq.com/openai/v1/audio/speech'),
           headers: {'Authorization': 'Bearer $groqKey', 'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'model': groqTts,
-            'voice': v,
-            'input': '[$mood] $text',
-            'response_format': 'wav',
-          }),
+          body: jsonEncode({'model': groqTts, 'voice': v, 'input': text, 'response_format': 'wav'}),
         );
-        code = r.statusCode;
-        if (code != 200) {
-          voiceError = 'Groq voice: error $code. If it mentions terms, accept Orpheus in the Groq console.';
+        if (r.statusCode != 200) {
+          groqErr = _groqMsg(r);
           return false;
         }
+        groqErr = '';
         await playBytes(r.bodyBytes);
       }
       return true;
     } catch (_) {
-      voiceError = 'Groq voice failed. Check the connection and the key.';
+      groqErr = 'Groq voice could not connect.';
       return false;
     }
   }
@@ -389,9 +437,12 @@ class Core extends ChangeNotifier {
     final sub = voicePlayer.onPlayerComplete.listen((_) {
       if (!c.isCompleted) c.complete();
     });
-    await voicePlayer.play(BytesSource(b));
-    await c.future.timeout(const Duration(seconds: 60), onTimeout: () {});
-    await sub.cancel();
+    try {
+      await voicePlayer.play(BytesSource(b));
+      await c.future.timeout(const Duration(seconds: 45), onTimeout: () {});
+    } finally {
+      await sub.cancel();
+    }
   }
 
   Future<void> say(String s, [String mood = 'warm']) async {
@@ -402,6 +453,7 @@ class Core extends ChangeNotifier {
           ? (await sayGemini(s, m)) || (await sayGroq(s, m))
           : (await sayGroq(s, m)) || (await sayGemini(s, m));
     }
+    voiceError = ok || !natural ? '' : [geminiErr, groqErr].where((e) => e.isNotEmpty).join(' ');
     if (ok) return;
     try {
       await tts.setLanguage(lang);
@@ -420,6 +472,22 @@ class Core extends ChangeNotifier {
     if (msgs.length > 40) msgs.removeRange(0, msgs.length - 40);
   }
 
+  Uint8List chimePcm() {
+    const rate = 24000;
+    final out = BytesBuilder();
+    for (final f in [880.0, 1320.0]) {
+      final n = (rate * 0.16).round();
+      for (var i = 0; i < n; i++) {
+        final env = math.sin(math.pi * i / n);
+        final s = (math.sin(2 * math.pi * f * i / rate) * env * 0.35 * 32767).round();
+        final v = s & 0xFFFF;
+        out.addByte(v & 0xFF);
+        out.addByte((v >> 8) & 0xFF);
+      }
+    }
+    return out.toBytes();
+  }
+
   Future<void> speakLine(String s, String mood) async {
     msgs.add({'role': 'assistant', 'content': s});
     _cap();
@@ -435,18 +503,171 @@ class Core extends ChangeNotifier {
     }
   }
 
+  Future<bool> offlineModelReady() async {
+    final d = await getApplicationSupportDirectory();
+    return Directory('${d.path}/$voskModelName').exists();
+  }
+
   Future<String> hear(int secs) async {
+    if (offlineOn && await offlineModelReady()) {
+      try {
+        return await hearOffline(secs);
+      } catch (_) {
+        lastErr = 'Offline speech failed. Using the phone speech engine.';
+      }
+    }
+    return _hearOnline(secs);
+  }
+
+  String _voskText(String raw, String key) {
     try {
-      if (!sttReady) sttReady = await stt.initialize();
-      if (!sttReady) return '';
+      final j = jsonDecode(raw);
+      return '${j[key] ?? ''}'.trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> _loadVosk() async {
+    if (_speech != null) return;
+    final d = await getApplicationSupportDirectory();
+    final vosk = VoskFlutterPlugin.instance();
+    _voskModel = await vosk.createModel('${d.path}/$voskModelName');
+    _voskRec = await vosk.createRecognizer(model: _voskModel, sampleRate: 16000);
+    final svc = await vosk.initSpeechService(_voskRec);
+    svc.onPartial().listen((s) {
+      if (_voskWaiter != null) {
+        heard = _voskText(s, 'partial');
+        notifyListeners();
+      }
+    });
+    svc.onResult().listen((s) {
+      final t = _voskText(s, 'text');
+      final w = _voskWaiter;
+      if (w != null) {
+        if (t.isNotEmpty && !w.isCompleted) w.complete(t);
+        return;
+      }
+      if (t.isEmpty || !handsFree || busy) return;
+      wakeHeard = t;
+      notifyListeners();
+      final after = _wakeRest(t);
+      if (after != null) _onWake(after);
+    });
+    _speech = svc;
+  }
+
+  String? _wakeRest(String t) {
+    final m = RegExp(
+      r'\b(ultron|altron|oltron|ultran|ultrin|old tron|alter on|ultra on|alt ron|ultra ron)\b',
+      caseSensitive: false,
+    ).firstMatch(t);
+    if (m == null) return null;
+    return t.substring(m.end).replaceFirst(RegExp(r'^[\s,.!?]+'), '').trim();
+  }
+
+  Future<void> _startVoskWake() async {
+    if (!await offlineModelReady()) {
+      handsFree = false;
+      wakeError = 'Download the offline model in Setup first. Hey Ultron needs it when there is no Picovoice key.';
+      notifyListeners();
+      return;
+    }
+    await _loadVosk();
+    _usingVosk = true;
+    await _speech.start();
+    wakeReady = true;
+  }
+
+  Future<String> hearOffline(int secs) async {
+    await _loadVosk();
+    final c = Completer<String>();
+    _voskWaiter = c;
+    state = 'listening';
+    heard = '';
+    lastErr = '';
+    notifyListeners();
+    try {
+      await _speech.start();
+      final out = await c.future.timeout(Duration(seconds: secs), onTimeout: () => heard);
+      if (out.trim().isEmpty) lastErr = 'nothing heard';
+      return out;
+    } finally {
+      _voskWaiter = null;
+      try {
+        await _speech.stop();
+      } catch (_) {}
+      state = 'idle';
+      notifyListeners();
+    }
+  }
+
+  Future<void> downloadOffline() async {
+    final d = await getApplicationSupportDirectory();
+    final zip = File('${d.path}/vosk-model.zip');
+    final client = http.Client();
+    offlineStatus = 'Downloading the offline model, about 40 MB...';
+    notifyListeners();
+    try {
+      final resp = await client.send(http.Request('GET', Uri.parse(voskUrl)));
+      if (resp.statusCode != 200) {
+        throw 'Download failed with code ${resp.statusCode}.';
+      }
+      final sink = zip.openWrite();
+      await resp.stream.pipe(sink);
+      offlineStatus = 'Unpacking the model...';
+      notifyListeners();
+      final ar = ZipDecoder().decodeBytes(await zip.readAsBytes());
+      for (final f in ar) {
+        if (!f.isFile) continue;
+        final out = File('${d.path}/${f.name}');
+        await out.create(recursive: true);
+        await out.writeAsBytes(f.content as List<int>);
+      }
+      if (await zip.exists()) await zip.delete();
+      offlineStatus = 'Offline model ready.';
+    } catch (e) {
+      offlineStatus = 'Could not download the offline model. $e';
+    } finally {
+      client.close();
+      notifyListeners();
+    }
+  }
+
+  Future<String> _hearOnline(int secs) async {
+
+    try {
+      if (!sttReady) {
+        sttReady = await stt.initialize(onError: (e) {
+          lastErr = '${e.errorMsg}';
+        });
+      }
+      if (!sttReady) {
+        lastErr = 'Speech recognition is not available on this phone.';
+        return '';
+      }
+      final want = lang.replaceAll('-', '_');
+      final locs = await stt.locales();
+      String? loc;
+      if (locs.any((l) => l.localeId == want)) {
+        loc = want;
+      } else if (lang.startsWith('en')) {
+        for (final l in locs) {
+          if (l.localeId.startsWith('en')) {
+            loc = l.localeId;
+            break;
+          }
+        }
+      }
       final c = Completer<String>();
       state = 'listening';
       heard = '';
+      lastErr = '';
       notifyListeners();
       await stt.listen(
-        localeId: lang.replaceAll('-', '_'),
+        localeId: loc,
         listenFor: Duration(seconds: secs),
-        pauseFor: const Duration(seconds: 3),
+        pauseFor: const Duration(milliseconds: 1500),
         onResult: (r) {
           heard = r.recognizedWords;
           notifyListeners();
@@ -455,8 +676,10 @@ class Core extends ChangeNotifier {
       );
       final out = await c.future.timeout(Duration(seconds: secs + 4), onTimeout: () => heard);
       await stt.stop();
+      if (out.trim().isEmpty) lastErr = 'nothing heard';
       return out;
     } catch (_) {
+      lastErr = 'microphone error';
       return '';
     } finally {
       state = 'idle';
@@ -464,56 +687,159 @@ class Core extends ChangeNotifier {
     }
   }
 
+  Future<void> _pauseWake() async {
+    try {
+      if (_usingVosk) {
+        if (_speech != null) await _speech.stop();
+      } else {
+        await _pm?.stop();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _restartWake() async {
+    if (!handsFree || !wakeReady) return;
+    try {
+      if (_usingVosk) {
+        if (_speech != null) await _speech.start();
+      } else {
+        await _pm?.start();
+      }
+    } catch (_) {}
+  }
+
   Future<void> talkOnce() async {
+    if (state == 'speaking') {
+      await stopSpeaking();
+      return;
+    }
     if (busy) return;
     if (stt.isListening) {
       await stt.stop();
       return;
     }
-    final t = await hear(12);
-    if (t.trim().isNotEmpty) await handle(t);
-  }
-
-  void setHandsFree(bool v) {
-    handsFree = v;
-    if (v) {
-      _loop();
-    } else {
-      stt.stop();
+    await _pauseWake();
+    try {
+      final t = await hear(10);
+      if (t.trim().isNotEmpty) await handle(t);
+    } finally {
+      await _restartWake();
     }
-    notifyListeners();
   }
 
-  Future<void> _loop() async {
-    final wake = RegExp(r'\b(ultron|altron|oltron|ultran|ultrin)\b', caseSensitive: false);
-    while (handsFree) {
-      if (busy) {
-        await Future.delayed(const Duration(milliseconds: 400));
-        continue;
-      }
-      final t = await hear(15);
-      if (!handsFree) break;
-      if (!sttReady) {
+  Future<PorcupineManager> _makeWake() async {
+    final data = await rootBundle.load('assets/hey_ultron.ppn');
+    final dir = await getApplicationSupportDirectory();
+    final f = File('${dir.path}/hey_ultron.ppn');
+    await f.writeAsBytes(data.buffer.asUint8List(), flush: true);
+    return PorcupineManager.fromKeywordPaths(
+      picoKey,
+      [f.path],
+      (int i) => _onWake(),
+      errorCallback: (e) {
         handsFree = false;
-        break;
+        wakeReady = false;
+        wakeError = 'Wake word stopped: $e';
+        notifyListeners();
+      },
+    );
+  }
+
+  Future<void> startWake() async {
+    wakeError = '';
+    wakeReady = false;
+    try {
+      if (picoKey.isEmpty) {
+        await _startVoskWake();
+      } else {
+        _usingVosk = false;
+        _pm ??= await _makeWake();
+        await _pm!.start();
+        wakeReady = true;
       }
-      if (t.trim().isEmpty) {
-        await Future.delayed(const Duration(seconds: 1));
-        continue;
-      }
-      final m = wake.firstMatch(t);
-      if (m == null) continue;
-      var cmd = t.substring(m.end).replaceFirst(RegExp(r'^[\s,.!?]+'), '');
-      if (cmd.isEmpty) {
-        await speakLine(choose(['Yes, $owner?', 'Listening.', 'Go ahead.', 'I am here.']), 'warm');
-        if (!handsFree) break;
-        cmd = await hear(8);
-      }
-      if (cmd.trim().isNotEmpty) await handle(cmd);
+    } catch (_) {
+      handsFree = false;
+      wakeError = picoKey.isEmpty
+          ? 'Hey Ultron could not start offline. Check the offline model in Setup.'
+          : 'Hey Ultron could not start. Check the Picovoice key and assets/hey_ultron.ppn.';
     }
-    state = 'idle';
     notifyListeners();
   }
+
+  Future<void> resetWake() async {
+    try {
+      await _pm?.delete();
+    } catch (_) {}
+    _pm = null;
+    wakeReady = false;
+  }
+
+  Future<void> setHandsFree(bool v) async {
+    if (v) {
+      final mic = await Permission.microphone.request();
+      if (!mic.isGranted) {
+        handsFree = false;
+        wakeError = 'Allow the microphone for Ultron, then turn this on again.';
+        notifyListeners();
+        return;
+      }
+      await Permission.notification.request();
+      handsFree = true;
+      notifyListeners();
+      await _startKeepAlive();
+      await startWake();
+    } else {
+      handsFree = false;
+      await _pauseWake();
+      await _stopKeepAlive();
+      wakeError = '';
+      state = 'idle';
+      notifyListeners();
+    }
+  }
+
+  Future<void> _startKeepAlive() async {
+    try {
+      if (await FlutterForegroundTask.isRunningService) return;
+      await FlutterForegroundTask.startService(
+        serviceId: 256,
+        notificationTitle: 'Hey Ultron is listening',
+        notificationText: 'Say "Hey Ultron" any time',
+        serviceTypes: [ForegroundServiceTypes.microphone],
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _stopKeepAlive() async {
+    try {
+      await FlutterForegroundTask.stopService();
+    } catch (_) {}
+  }
+
+  Future<void> _onWake([String preset = '']) async {
+    if (busy || !handsFree) return;
+    busy = true;
+    state = 'listening';
+    notifyListeners();
+    try {
+      await _pauseWake();
+      await playBytes(wav(chimePcm()));
+      final cmd = preset.isNotEmpty ? preset : await hear(8);
+      if (cmd.trim().isNotEmpty) {
+        busy = false;
+        await handle(cmd);
+      }
+    } finally {
+      busy = false;
+      state = 'idle';
+      notifyListeners();
+      await _restartWake();
+    }
+  }
+
+  Future<void> onAppPaused() => _pauseWake();
+
+  Future<void> onAppResumed() => _restartWake();
 
   Future<void> handle(String text) async {
     text = text.trim();

@@ -41,15 +41,19 @@ ThemeData theme() => ThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: accent,
           foregroundColor: onAccent,
-          shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4))),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: accent,
           side: const BorderSide(color: line),
-          shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4))),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: panel,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       ),
     );
 
@@ -60,27 +64,43 @@ class Shell extends StatefulWidget {
   State<Shell> createState() => _ShellState();
 }
 
-class _ShellState extends State<Shell> {
+class _ShellState extends State<Shell> with WidgetsBindingObserver {
   int tab = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState s) {
+    if (s == AppLifecycleState.resumed) {
+      core.onAppResumed();
+    } else if (s == AppLifecycleState.paused) {
+      core.onAppPaused();
+    }
+  }
 
   void go(int i) => setState(() => tab = i);
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        body: Stack(children: [
-          const Positioned.fill(child: CustomPaint(painter: GridBg())),
-          Positioned.fill(
-            child: SafeArea(
-              bottom: false,
-              child: IndexedStack(index: tab, children: [
-                HomePage(onTalk: () => go(1), onTrain: () => go(2)),
-                const TalkPage(),
-                const TrainPage(),
-                const LibraryPage(),
-              ]),
-            ),
-          ),
-        ]),
+        body: SafeArea(
+          bottom: false,
+          child: IndexedStack(index: tab, children: [
+            HomePage(onTalk: () => go(1), onTrain: () => go(2)),
+            const TalkPage(),
+            const TrainPage(),
+            const LibraryPage(),
+          ]),
+        ),
         bottomNavigationBar: NavigationBar(
           selectedIndex: tab,
           onDestinationSelected: go,

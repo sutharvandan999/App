@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_contacts/flutter_contacts.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import 'core.dart';
 import 'hud.dart';
@@ -14,24 +15,26 @@ class SetupPage extends StatefulWidget {
 class _SetupPageState extends State<SetupPage> {
   final groq = TextEditingController();
   final gem = TextEditingController();
+  final pico = TextEditingController();
   final tm = TextEditingController();
   final cy = TextEditingController();
+  late Future<bool> offReady = core.offlineModelReady();
 
   @override
   void initState() {
     super.initState();
     groq.text = core.groqKey;
     gem.text = core.gemKey;
+    pico.text = core.picoKey;
     tm.text = core.ttsModel;
     cy.text = core.city;
   }
 
   @override
   void dispose() {
-    groq.dispose();
-    gem.dispose();
-    tm.dispose();
-    cy.dispose();
+    for (final c in [groq, gem, pico, tm, cy]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -41,17 +44,27 @@ class _SetupPageState extends State<SetupPage> {
   }
 
   Future<void> save() async {
+    final oldPico = core.picoKey;
+    final newPico = pico.text.trim();
     await core.put('groq', groq.text.trim());
     await core.put('gem', gem.text.trim());
+    await core.put('pico', newPico);
     final m = tm.text.trim();
     await core.put('ttsModel', m.isEmpty ? defaultTts : m);
     await core.put('city', cy.text.trim());
+    if (oldPico != newPico) await core.resetWake();
     snack('Saved');
   }
 
+  Future<void> downloadModel() async {
+    await core.downloadOffline();
+    if (!mounted) return;
+    setState(() => offReady = core.offlineModelReady());
+  }
+
   Future<void> micCheck() async {
-    final ok = await core.stt.initialize();
-    snack(ok ? 'Microphone allowed' : 'Microphone blocked. Allow it in phone settings.');
+    final st = await Permission.microphone.request();
+    snack(st.isGranted ? 'Microphone allowed' : 'Microphone blocked. Allow it in phone settings.');
   }
 
   Future<void> contactsCheck() async {
@@ -76,6 +89,58 @@ class _SetupPageState extends State<SetupPage> {
           builder: (_, __) => ListView(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
             children: [
+              section('Hey Ultron', [
+                hudText(
+                  'Hey Ultron listens on the phone. Without a Picovoice key it uses the offline speech model, so download that first.',
+                  size: 13,
+                  c: muted,
+                ),
+                const SizedBox(height: 12),
+                TextField(controller: pico, obscureText: true, decoration: deco('Picovoice access key')),
+                const SizedBox(height: 10),
+                hudText(
+                  core.wakeReady
+                      ? 'Ready. Turn on the switch on the Ultron tab.'
+                      : (core.wakeError.isNotEmpty ? core.wakeError : 'Not started yet.'),
+                  size: 13,
+                  c: core.wakeError.isNotEmpty ? warn : muted,
+                ),
+                const SizedBox(height: 10),
+                hudText(
+                  'Optional. Get a key at console.picovoice.ai for a more accurate wake word, then add assets/hey_ultron.ppn to the repo.',
+                  size: 12,
+                  c: muted,
+                ),
+              ]),
+              section('Offline speech', [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: hudText('Use offline speech'),
+                  subtitle: hudText(
+                    'Vosk listens on the phone, with no internet and no system beep.',
+                    size: 12,
+                    c: muted,
+                  ),
+                  value: core.offlineOn,
+                  onChanged: (v) => core.put('offline', v),
+                ),
+                FutureBuilder<bool>(
+                  future: offReady,
+                  builder: (_, s) => hudText(
+                    s.data == true
+                        ? 'English model installed.'
+                        : 'English model not installed yet, about 40 MB.',
+                    size: 13,
+                    c: muted,
+                  ),
+                ),
+                if (core.offlineStatus.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  hudText(core.offlineStatus, size: 12, c: muted),
+                ],
+                const SizedBox(height: 10),
+                OutlinedButton(onPressed: downloadModel, child: const Text('Download offline model')),
+              ]),
               section('Chat brain', [
                 DropdownButtonFormField<String>(
                   value: core.provider,
@@ -138,6 +203,10 @@ class _SetupPageState extends State<SetupPage> {
                   size: 12,
                   c: muted,
                 ),
+                if (core.groqErr.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  hudText('Last Groq voice note: ${core.groqErr}', size: 12, c: muted),
+                ],
                 if (core.voiceError.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   hudText(core.voiceError, size: 12, c: warn),
@@ -157,7 +226,14 @@ class _SetupPageState extends State<SetupPage> {
                 Wrap(spacing: 8, runSpacing: 8, children: [
                   OutlinedButton(onPressed: micCheck, child: const Text('Microphone')),
                   OutlinedButton(onPressed: contactsCheck, child: const Text('Contacts')),
+                  OutlinedButton(onPressed: openAppSettings, child: const Text('App settings')),
                 ]),
+                const SizedBox(height: 10),
+                hudText(
+                  'For Hey Ultron to keep working in the background, set Ultron to Unrestricted battery use in App settings.',
+                  size: 12,
+                  c: muted,
+                ),
               ]),
               FilledButton(onPressed: save, child: const Text('Save')),
             ],

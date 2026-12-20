@@ -2,14 +2,14 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-const bg = Color(0xFF03070A);
-const panel = Color(0xFF07131A);
+const bg = Color(0xFF040A0D);
+const panel = Color(0xFF0A161B);
 const line = Color(0x2E3FD3C0);
 const accent = Color(0xFF3FD3C0);
 const accentDim = Color(0x663FD3C0);
 const onAccent = Color(0xFF021A17);
 const ink = Color(0xFFE6F1F0);
-const muted = Color(0xFF7C9695);
+const muted = Color(0xFF86A09E);
 const warn = Color(0xFFE0A458);
 
 Widget hudTitle(String s, {double size = 28}) => Text(
@@ -32,65 +32,20 @@ Widget hudNum(String s, {double size = 22, Color c = ink}) => Text(
       style: TextStyle(fontFamily: 'monospace', fontSize: size, color: c),
     );
 
+OutlineInputBorder _border(Color c) => OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide(color: c),
+    );
+
 InputDecoration deco(String l) => InputDecoration(
       labelText: l,
       labelStyle: const TextStyle(color: muted),
       filled: true,
       fillColor: panel,
-      enabledBorder: const OutlineInputBorder(
-        borderRadius: BorderRadius.all(Radius.circular(4)),
-        borderSide: BorderSide(color: line),
-      ),
-      focusedBorder: const OutlineInputBorder(
-        borderRadius: BorderRadius.all(Radius.circular(4)),
-        borderSide: BorderSide(color: accent),
-      ),
+      border: _border(line),
+      enabledBorder: _border(line),
+      focusedBorder: _border(accent),
     );
-
-class Brackets extends CustomPainter {
-  const Brackets();
-
-  @override
-  void paint(Canvas c, Size s) {
-    final p = Paint()
-      ..color = accent
-      ..strokeWidth = 2;
-    const k = 12.0;
-    final w = s.width;
-    final h = s.height;
-    c.drawLine(const Offset(0, 0), const Offset(k, 0), p);
-    c.drawLine(const Offset(0, 0), const Offset(0, k), p);
-    c.drawLine(Offset(w, 0), Offset(w - k, 0), p);
-    c.drawLine(Offset(w, 0), Offset(w, k), p);
-    c.drawLine(Offset(0, h), Offset(k, h), p);
-    c.drawLine(Offset(0, h), Offset(0, h - k), p);
-    c.drawLine(Offset(w, h), Offset(w - k, h), p);
-    c.drawLine(Offset(w, h), Offset(w, h - k), p);
-  }
-
-  @override
-  bool shouldRepaint(Brackets o) => false;
-}
-
-class GridBg extends CustomPainter {
-  const GridBg();
-
-  @override
-  void paint(Canvas c, Size s) {
-    final p = Paint()
-      ..color = const Color(0x0D3FD3C0)
-      ..strokeWidth = 1;
-    for (double x = 0; x < s.width; x += 40) {
-      c.drawLine(Offset(x, 0), Offset(x, s.height), p);
-    }
-    for (double y = 0; y < s.height; y += 40) {
-      c.drawLine(Offset(0, y), Offset(s.width, y), p);
-    }
-  }
-
-  @override
-  bool shouldRepaint(GridBg o) => false;
-}
 
 class Panel extends StatelessWidget {
   final Widget child;
@@ -98,14 +53,15 @@ class Panel extends StatelessWidget {
   const Panel({super.key, required this.child, this.pad = const EdgeInsets.all(16)});
 
   @override
-  Widget build(BuildContext context) => CustomPaint(
-        foregroundPainter: const Brackets(),
-        child: Container(
-          width: double.infinity,
-          padding: pad,
-          decoration: BoxDecoration(color: panel, border: Border.all(color: line)),
-          child: child,
+  Widget build(BuildContext context) => Container(
+        width: double.infinity,
+        padding: pad,
+        decoration: BoxDecoration(
+          color: panel,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: line),
         ),
+        child: child,
       );
 }
 
@@ -239,9 +195,6 @@ class SubPage extends StatelessWidget {
           elevation: 0,
           title: Text(title, style: const TextStyle(fontWeight: FontWeight.w400)),
         ),
-        body: Stack(children: [
-          const Positioned.fill(child: CustomPaint(painter: GridBg())),
-          Positioned.fill(child: SafeArea(top: false, child: child)),
-        ]),
+        body: SafeArea(top: false, child: child),
       );
 }
