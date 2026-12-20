@@ -21,9 +21,9 @@ dependencies:
   path_provider: ^2.1.4
   porcupine_flutter: ^3.0.5
   flutter_foreground_task: ^9.2.0
-  vosk_flutter_service: ^0.1.3
+  vosk_flutter_service: ">=0.1.0 <0.1.3"
   archive: ^4.0.0
-  permission_handler: ^13.0.0
+  permission_handler: ^12.0.3
 flutter:
   uses-material-design: true
   assets:
